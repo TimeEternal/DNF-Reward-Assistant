@@ -8,7 +8,6 @@ import 'package:uuid/uuid.dart';
 
 import '../data/services/activity_runner.dart';
 import '../data/services/auth_service.dart';
-import '../data/services/builtin_activities.dart';
 import '../data/services/cloud_sync_service.dart';
 import '../data/services/config_store.dart';
 import '../data/services/cookie_jar_store.dart';
@@ -888,38 +887,20 @@ class AppController extends ChangeNotifier {
       if (parsed.isEmpty) {
         return (ok: false, message: '未解析到有效活动配置');
       }
-      final currentNow = _now();
-      final builtinExpiries = {
-        for (final b in createBuiltinActivities(currentNow.toIso8601String()))
-          b.id: b.expiresAt,
-      };
-      var activeCount = 0;
-      var expiredCount = 0;
-      for (final item in parsed) {
-        final effectiveExpiry =
-            normalizeActivityExpiresAt(item.expiresAt) ??
-            builtinExpiries[item.id] ??
-            inferActivityExpiresAtFromName(
-              item.name,
-              referenceIso: item.createdAt.isNotEmpty
-                  ? item.createdAt
-                  : item.updatedAt,
-              fallbackNow: currentNow,
-            );
-        if (isActivityExpiredAt(effectiveExpiry, currentNow)) {
-          expiredCount++;
-        } else {
-          activeCount++;
-        }
-      }
-      activities = await configStore.importActivities(parsed);
+      final imported = await configStore.importActivitiesWithSummary(parsed);
+      activities = imported.activities;
       _armExpiryTimer();
       notifyListeners();
-      if (activeCount == 0) {
-        return (ok: false, message: '导入的 $expiredCount 个活动均已过期，未保留');
+      if (imported.importedCount == 0) {
+        return (
+          ok: false,
+          message: '导入的 ${imported.expiredCount} 个活动均已过期，未保留',
+        );
       }
-      final suffix = expiredCount > 0 ? '（已自动跳过 $expiredCount 个过期活动）' : '';
-      return (ok: true, message: '成功导入 $activeCount 个活动$suffix');
+      final suffix = imported.expiredCount > 0
+          ? '（已自动跳过 ${imported.expiredCount} 个过期活动）'
+          : '';
+      return (ok: true, message: '成功导入 ${imported.importedCount} 个活动$suffix');
     } catch (e) {
       return (ok: false, message: '导入解析失败：$e');
     }

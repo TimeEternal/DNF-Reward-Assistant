@@ -5,34 +5,9 @@ import '../../domain/models/activity_models.dart';
 import '../../domain/models/run_models.dart';
 import 'chronicle_engine.dart';
 import 'direct_http_client.dart';
+import 'protocol_utils.dart';
 
 const String _nativeApiBase = 'https://api.dnfhelper.qq.com';
-
-String _encodeForm(Map<String, String> params) {
-  return params.entries
-      .where((e) => e.value.isNotEmpty)
-      .map(
-        (e) =>
-            '${Uri.encodeQueryComponent(e.key)}=${Uri.encodeQueryComponent(e.value)}',
-      )
-      .join('&');
-}
-
-int? _asInt(dynamic v) {
-  if (v is num) return v.toInt();
-  if (v is String) return int.tryParse(v.trim());
-  return null;
-}
-
-bool _asBool(dynamic v) {
-  if (v is bool) return v;
-  if (v is num) return v != 0;
-  if (v is String) {
-    final low = v.trim().toLowerCase();
-    return low == 'true' || low == '1';
-  }
-  return false;
-}
 
 String _formatRewardList(dynamic rawList) {
   if (rawList is! List) return '';
@@ -41,7 +16,7 @@ String _formatRewardList(dynamic rawList) {
     if (item is! Map) continue;
     final name = (item['name'] ?? '').toString().trim();
     if (name.isEmpty) continue;
-    final numVal = _asInt(item['num']);
+    final numVal = parseDynamicInt(item['num']);
     if (numVal != null && numVal > 0) {
       parts.add('$name×$numVal');
     } else {
@@ -130,10 +105,7 @@ Future<StepExecutionResult> runHelperActAutomation({
     );
   }
 
-  final rawUin = helper.uin ?? account.uin ?? '';
-  final uin = RegExp(r'^\d{5,15}$').hasMatch(rawUin)
-      ? rawUin
-      : rawUin.replaceFirst(RegExp(r'^QC:', caseSensitive: false), '');
+  final uin = normalizeHelperUin(helper.uin ?? account.uin);
   final userId = helper.userId.trim();
   final token = helper.token.trim();
   final subGameId = config.gameId.trim().isNotEmpty
@@ -179,18 +151,10 @@ Future<StepExecutionResult> runHelperActAutomation({
         'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
         'User-Agent': 'GameHelper/$kChronicleVersionName Android',
       },
-      body: _encodeForm(payload),
+      body: encodeFormParams(payload, skipEmpty: true),
       followRedirects: true,
     );
-    final text = res.textUtf8();
-    try {
-      final decoded = jsonDecode(text);
-      if (decoded is Map<String, dynamic>) return decoded;
-    } catch (_) {}
-    return {
-      'returnCode': -1,
-      'returnMsg': text.length > 200 ? text.substring(0, 200) : text,
-    };
+    return decodeJsonObjectOrError(res.textUtf8());
   }
 
   // Fallback: resolve roleId / areaId from DNF Helper mainroles when user hasn't saved default role.
@@ -201,7 +165,7 @@ Future<StepExecutionResult> runHelperActAutomation({
       if (data is List && data.isNotEmpty) {
         Map? chosen;
         for (final item in data.whereType<Map>()) {
-          if (_asInt(item['isMainRole']) == 1) {
+          if (parseDynamicInt(item['isMainRole']) == 1) {
             chosen = item;
             break;
           }
@@ -259,19 +223,10 @@ Future<StepExecutionResult> runHelperActAutomation({
         'Origin': origin,
         'User-Agent': kChronicleWebViewUa,
       },
-      body: _encodeForm(payload),
+      body: encodeFormParams(payload, skipEmpty: true),
       followRedirects: true,
     );
-    final text = res.textUtf8();
-    try {
-      final decoded = jsonDecode(text);
-      if (decoded is Map<String, dynamic>) return decoded;
-    } catch (_) {}
-    return {
-      'result': -1,
-      'returnCode': -1,
-      'returnMsg': text.length > 200 ? text.substring(0, 200) : text,
-    };
+    return decodeJsonObjectOrError(res.textUtf8(), includeResult: true);
   }
 
   Future<String?> fetchLikeableMomentId() async {
@@ -293,47 +248,19 @@ Future<StepExecutionResult> runHelperActAutomation({
     for (final item in endpoints) {
       try {
         final feed = await nativePost(item.ep, item.ex);
-        final data = feed['data'];
-        final candidates = <dynamic>[
-          if (data is Map) ...[
-            data['list'],
-            data['moments'],
-            data['momentList'],
-            data['feedList'],
-            data['feeds'],
-            data['items'],
-          ],
-          feed['list'],
-          if (data is List) data,
-        ];
-        for (final arr in candidates) {
-          if (arr is! List) continue;
-          for (final entry in arr) {
-            if (entry is! Map) continue;
-            final nested =
-                entry['moment'] is Map ? entry['moment'] as Map : entry;
-            final id = (nested['momentId'] ??
-                    nested['id'] ??
-                    nested['iId'] ??
-                    entry['momentId'] ??
-                    entry['id'] ??
-                    '')
-                .toString()
-                .trim();
-            if (id.isNotEmpty && id != '0') return id;
-          }
-        }
+        final id = extractMomentIdFromPayload(feed);
+        if (id != null) return id;
       } catch (_) {}
     }
     return null;
   }
 
   bool isAuthExpiredResp(Map<String, dynamic> resp) =>
-      _asInt(resp['returnCode']) == -30003;
+      parseDynamicInt(resp['returnCode']) == -30003;
 
   bool isOkResp(Map<String, dynamic> resp) =>
-      _asInt(resp['returnCode']) == 0 &&
-      (_asInt(resp['result']) == null || _asInt(resp['result']) == 0);
+      parseDynamicInt(resp['returnCode']) == 0 &&
+      (parseDynamicInt(resp['result']) == null || parseDynamicInt(resp['result']) == 0);
 
   StepExecutionResult buildAuthExpiredResult(Map<String, dynamic> resp) {
     final raw = jsonEncode(resp);
@@ -384,9 +311,9 @@ Future<StepExecutionResult> runHelperActAutomation({
 
     Map<String, dynamic> info =
         Map<String, dynamic>.from(infoResp['data'] as Map);
-    var stone = _asInt(info['stone']) ?? 0;
-    var remainTimes = _asInt(info['remainTimes']) ?? 0;
-    var usedTimes = _asInt(info['usedTimes']) ?? 0;
+    var stone = parseDynamicInt(info['stone']) ?? 0;
+    var remainTimes = parseDynamicInt(info['remainTimes']) ?? 0;
+    var usedTimes = parseDynamicInt(info['usedTimes']) ?? 0;
     onSubLog?.call(
       RunLogLevel.info,
       '初始状态：${config.currencyName}=$stone，剩余抽奖次数=$remainTimes，累计消耗=$usedTimes',
@@ -397,9 +324,9 @@ Future<StepExecutionResult> runHelperActAutomation({
       if (isAuthExpiredResp(next)) return false;
       if (isOkResp(next) && next['data'] is Map) {
         info = Map<String, dynamic>.from(next['data'] as Map);
-        stone = _asInt(info['stone']) ?? stone;
-        remainTimes = _asInt(info['remainTimes']) ?? remainTimes;
-        usedTimes = _asInt(info['usedTimes']) ?? usedTimes;
+        stone = parseDynamicInt(info['stone']) ?? stone;
+        remainTimes = parseDynamicInt(info['remainTimes']) ?? remainTimes;
+        usedTimes = parseDynamicInt(info['usedTimes']) ?? usedTimes;
       }
       return true;
     }
@@ -413,7 +340,7 @@ Future<StepExecutionResult> runHelperActAutomation({
 
       var triggeredAny = false;
       for (final task in tasks) {
-        final status = _asInt(task['status']) ?? 0;
+        final status = parseDynamicInt(task['status']) ?? 0;
         if (status != 0) continue;
         final tId = (task['id'] ?? '').toString().trim();
         final tType = (task['type'] ?? '').toString().trim();
@@ -466,7 +393,7 @@ Future<StepExecutionResult> runHelperActAutomation({
           final refreshedTask = updatedTasks
               .where((t) => (t['id'] ?? '').toString() == tId)
               .firstOrNull;
-          final refreshedStatus = _asInt(refreshedTask?['status']) ?? 0;
+          final refreshedStatus = parseDynamicInt(refreshedTask?['status']) ?? 0;
           if (refreshedStatus == 1) {
             tasksCompleted++;
           } else if (refreshedStatus == 0 && tId.isNotEmpty) {
@@ -492,7 +419,7 @@ Future<StepExecutionResult> runHelperActAutomation({
           ? (info['taskList'] as List)
               .whereType<Map>()
               .map(Map<String, dynamic>.from)
-              .where((t) => _asInt(t['status']) == 1)
+              .where((t) => parseDynamicInt(t['status']) == 1)
               .toList()
           : const <Map<String, dynamic>>[];
 
@@ -545,9 +472,9 @@ Future<StepExecutionResult> runHelperActAutomation({
         final data = drawRes['data'] is Map
             ? Map<String, dynamic>.from(drawRes['data'] as Map)
             : const <String, dynamic>{};
-        final nextStone = _asInt(data['stone']);
-        final gained = _asInt(data['addStone']) ??
-            _asInt(data['gainStone']) ??
+        final nextStone = parseDynamicInt(data['stone']);
+        final gained = parseDynamicInt(data['addStone']) ??
+            parseDynamicInt(data['gainStone']) ??
             (nextStone != null ? nextStone - beforeStone : 0);
         if (nextStone != null) {
           stone = nextStone;
@@ -555,7 +482,7 @@ Future<StepExecutionResult> runHelperActAutomation({
           stone += gained;
         }
         if (gained > 0) totalStoneGained += gained;
-        final nextRemain = _asInt(data['remainTimes']);
+        final nextRemain = parseDynamicInt(data['remainTimes']);
         remainTimes = nextRemain ?? (remainTimes - 1);
         onSubLog?.call(
           RunLogLevel.success,
@@ -576,7 +503,7 @@ Future<StepExecutionResult> runHelperActAutomation({
           ? (info['cumRewardList'] as List)
               .whereType<Map>()
               .map(Map<String, dynamic>.from)
-              .where((c) => _asInt(c['status']) == 1)
+              .where((c) => parseDynamicInt(c['status']) == 1)
               .toList()
           : const <Map<String, dynamic>>[];
 
@@ -637,11 +564,11 @@ Future<StepExecutionResult> runHelperActAutomation({
               : pref.label;
 
           bool isSoldOut(Map<String, dynamic> it) =>
-              _asBool(it['totalLimitReached']);
+              parseDynamicBool(it['totalLimitReached']);
           bool isUserMaxed(Map<String, dynamic> it) {
-            if (_asBool(it['userLimitReached'])) return true;
-            final ul = _asInt(it['userLimit']) ?? 0;
-            final picked = _asInt(it['userPickedCount']) ?? 0;
+            if (parseDynamicBool(it['userLimitReached'])) return true;
+            final ul = parseDynamicInt(it['userLimit']) ?? 0;
+            final picked = parseDynamicInt(it['userPickedCount']) ?? 0;
             return ul > 0 && picked >= ul;
           }
 
@@ -678,10 +605,10 @@ Future<StepExecutionResult> runHelperActAutomation({
               break;
             }
 
-            final point = _asInt(live['point']) ?? 0;
+            final point = parseDynamicInt(live['point']) ?? 0;
             final canRedeem = live['canRedeem'] == null
                 ? (stone >= point)
-                : _asBool(live['canRedeem']);
+                : parseDynamicBool(live['canRedeem']);
 
             if (stone < point) {
               final short = point - stone;

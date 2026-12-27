@@ -11,6 +11,7 @@ import 'cookie_jar_store.dart';
 import 'direct_http_client.dart';
 import 'file_logger.dart';
 import 'gtk_utils.dart';
+import 'protocol_utils.dart';
 import 'response_parser.dart';
 
 const String kDnfHelperAppId = '1105742785';
@@ -153,23 +154,7 @@ class AuthService {
   final FileLogger? logger;
   bool _autoHydrating = false;
 
-  QcAuthCredentials? getQcCredentials() {
-    final map = cookieJar.getCookiesMapForUrl('https://dnf.qq.com/');
-    final openid = map['openid'];
-    final token = map['access_token'];
-    if (openid != null &&
-        openid.isNotEmpty &&
-        token != null &&
-        token.isNotEmpty) {
-      return QcAuthCredentials(
-        acctype: map['acctype'] ?? 'qc',
-        openid: openid,
-        accessToken: token,
-        appid: map['appid'] ?? kDnfQqConnectAppId,
-      );
-    }
-    return null;
-  }
+  QcAuthCredentials? getQcCredentials() => extractQcCredentials(cookieJar);
 
   Future<
     ({String? nickName, String? face, ChannelAuthState state, String message})
@@ -308,10 +293,7 @@ class AuthService {
       if (decoded is! Map<String, dynamic>) {
         return (ok: false, account: account, message: '静默续期响应格式异常');
       }
-      final rawCode = decoded['returnCode'] ?? decoded['result'];
-      final code = rawCode is num
-          ? rawCode.toInt()
-          : int.tryParse(rawCode?.toString() ?? '');
+      final code = parseDynamicInt(decoded['returnCode'] ?? decoded['result']);
       final data = decoded['data'];
       if (code == 0 &&
           data is Map<String, dynamic> &&
@@ -384,10 +366,7 @@ class AuthService {
     try {
       final userId = helper.userId.trim();
       final token = helper.token.trim();
-      final rawUin = (helper.uin ?? account.uin ?? '').trim();
-      final uin = RegExp(r'^\d{5,15}$').hasMatch(rawUin)
-          ? rawUin
-          : rawUin.replaceFirst(RegExp(r'^QC:', caseSensitive: false), '');
+      final uin = normalizeHelperUin(helper.uin ?? account.uin);
       final subGameId = helper.cGameId.trim().isNotEmpty
           ? helper.cGameId.trim()
           : kChronicleSubGameId;
@@ -428,12 +407,7 @@ class AuthService {
         '/yoyo/dnf/getusertasklist',
         payload,
       );
-      final body = {...payload, 'sig': sig}.entries
-          .map(
-            (e) =>
-                '${Uri.encodeQueryComponent(e.key)}=${Uri.encodeQueryComponent(e.value)}',
-          )
-          .join('&');
+      final body = encodeFormParams({...payload, 'sig': sig});
       final res = await httpClient.fetch(
         'https://dzhu.qq.com/yoyo/dnf/getusertasklist',
         method: 'POST',
@@ -448,10 +422,9 @@ class AuthService {
       );
       final decoded = jsonDecode(res.textUtf8());
       if (decoded is Map<String, dynamic>) {
-        final rawCode = decoded['returnCode'] ?? decoded['result'];
-        final code = rawCode is num
-            ? rawCode.toInt()
-            : int.tryParse(rawCode?.toString() ?? '');
+        final code = parseDynamicInt(
+          decoded['returnCode'] ?? decoded['result'],
+        );
         final msg = (decoded['returnMsg'] ?? decoded['msg'] ?? '').toString();
         if (code == 0) {
           return (

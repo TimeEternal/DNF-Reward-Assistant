@@ -7,6 +7,7 @@ import 'chronicle_engine.dart';
 import 'direct_http_client.dart';
 import 'gtk_utils.dart';
 import 'helper_act_engine.dart';
+import 'protocol_utils.dart';
 import 'response_parser.dart';
 
 abstract class CookieResolver {
@@ -51,23 +52,6 @@ Map<String, String> _buildTemplateVars(
     'g_tk': gtk != null ? gtk.toString() : '',
     'timestamp': DateTime.now().millisecondsSinceEpoch.toString(),
   };
-}
-
-String _extractOrigin(String urlStr) {
-  final uri = Uri.tryParse(urlStr);
-  if (uri != null && uri.hasScheme && uri.host.isNotEmpty) {
-    return uri.origin;
-  }
-  return 'https://dnf.qq.com';
-}
-
-String _encodeForm(Map<String, String> map) {
-  return map.entries
-      .map(
-        (e) =>
-            '${Uri.encodeQueryComponent(e.key)}=${Uri.encodeQueryComponent(e.value)}',
-      )
-      .join('&');
 }
 
 BuiltRequest buildStepRequest({
@@ -122,16 +106,16 @@ BuiltRequest buildStepRequest({
     };
 
     return BuiltRequest(
-      url: '$baseUrl?${_encodeForm(query)}',
+      url: '$baseUrl?${encodeFormParams(query)}',
       method: 'POST',
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
         'X-Requested-With': 'XMLHttpRequest',
         'Referer': referer,
-        'Origin': _extractOrigin(referer),
+        'Origin': extractOrigin(referer),
         'User-Agent': _defaultUa,
       },
-      body: _encodeForm(form),
+      body: encodeFormParams(form),
     );
   }
 
@@ -186,10 +170,10 @@ BuiltRequest buildStepRequest({
         'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
         'X-Requested-With': 'XMLHttpRequest',
         'Referer': referer,
-        'Origin': _extractOrigin(referer),
+        'Origin': extractOrigin(referer),
         'User-Agent': _defaultUa,
       },
-      body: _encodeForm(form),
+      body: encodeFormParams(form),
     );
   }
 
@@ -207,7 +191,7 @@ BuiltRequest buildStepRequest({
       'Content-Type': 'application/json; charset=UTF-8',
       'T-MODE': 'true',
       'Referer': referer,
-      'Origin': _extractOrigin(referer),
+      'Origin': extractOrigin(referer),
       'User-Agent': _defaultUa,
     };
 
@@ -271,7 +255,7 @@ BuiltRequest buildStepRequest({
 
     final headers = <String, String>{
       'Referer': referer,
-      'Origin': _extractOrigin(referer),
+      'Origin': extractOrigin(referer),
       'User-Agent': _defaultUa,
       if (cfg.headers != null)
         for (final e in cfg.headers!.entries)
@@ -286,7 +270,7 @@ BuiltRequest buildStepRequest({
           for (final e in cfg.bodyMap!.entries)
             e.key: interpolateTemplate(e.value, vars),
         };
-        body = _encodeForm(form);
+        body = encodeFormParams(form);
         headers.putIfAbsent(
           'Content-Type',
           () => 'application/x-www-form-urlencoded; charset=UTF-8',

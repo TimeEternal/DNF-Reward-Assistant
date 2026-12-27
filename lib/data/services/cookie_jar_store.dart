@@ -152,13 +152,14 @@ class CookieJarStore {
       final rawDomain = (c.domain?.trim().isNotEmpty ?? false)
           ? c.domain!.trim()
           : requestUri.host;
+      final path = c.path?.isNotEmpty == true ? c.path! : '/';
       final exp = c.expires != null
           ? c.expires!.millisecondsSinceEpoch ~/ 1000
           : (c.maxAge != null
               ? DateTime.now().millisecondsSinceEpoch ~/ 1000 + c.maxAge!
               : sevenDaysLater);
       if (c.value.isEmpty || (c.maxAge != null && c.maxAge! <= 0)) {
-        _cookies.remove('${rawDomain.toLowerCase()}|${c.path ?? '/'}|${c.name}');
+        _cookies.remove('${rawDomain.toLowerCase()}|$path|${c.name}');
         continue;
       }
       setCookie(
@@ -166,7 +167,7 @@ class CookieJarStore {
           name: c.name,
           value: c.value,
           domain: rawDomain,
-          path: c.path?.isNotEmpty == true ? c.path! : '/',
+          path: path,
           secure: c.secure,
           httpOnly: c.httpOnly,
           expiresAtEpochSec: exp,
@@ -175,32 +176,32 @@ class CookieJarStore {
     }
   }
 
+  static int _compareDomainSpecificity(StoredCookie a, StoredCookie b) {
+    final aWildcard = a.domain.startsWith('.');
+    final bWildcard = b.domain.startsWith('.');
+    final aLen = aWildcard ? a.domain.length - 1 : a.domain.length;
+    final bLen = bWildcard ? b.domain.length - 1 : b.domain.length;
+    final cmp = aLen.compareTo(bLen);
+    if (cmp != 0) return cmp;
+    if (aWildcard == bWildcard) return 0;
+    return aWildcard ? -1 : 1;
+  }
+
   Map<String, String> getCookiesMapForUrl(String targetUrl) {
     final uri = Uri.tryParse(targetUrl);
     final targetHost = uri?.host.toLowerCase() ?? 'dnf.qq.com';
     final valid = _cookies.values.where((c) => !c.isExpired).toList();
 
     final map = <String, String>{};
-    // 1. Broad qq.com cookies first (lowest priority)
-    for (final c in valid) {
-      if (c.domain.toLowerCase().endsWith('qq.com') &&
-          !c.matchesHost('dnf.qq.com') &&
-          !c.matchesHost(targetHost)) {
-        if (c.domain.toLowerCase() == '.qq.com' ||
-            c.domain.toLowerCase() == 'qq.com') {
-          map[c.name] = c.value;
-        }
-      }
+    // 1. Broad .qq.com and dnf.qq.com cookies (least specific -> most specific)
+    final matchedDnf = valid.where((c) => c.matchesHost('dnf.qq.com')).toList()
+      ..sort(_compareDomainSpecificity);
+    for (final c in matchedDnf) {
+      map[c.name] = c.value;
     }
-    // 2. dnf.qq.com cookies (mirrors Electron getCookiesMapForUrl)
-    for (final c in valid) {
-      if (c.matchesHost('dnf.qq.com')) {
-        map[c.name] = c.value;
-      }
-    }
-    // 3. Target host cookies (highest priority; more specific domain wins)
+    // 2. Target host cookies (highest priority; more specific domain wins)
     final matchedTarget = valid.where((c) => c.matchesHost(targetHost)).toList()
-      ..sort((a, b) => a.domain.length.compareTo(b.domain.length));
+      ..sort(_compareDomainSpecificity);
     for (final c in matchedTarget) {
       map[c.name] = c.value;
     }

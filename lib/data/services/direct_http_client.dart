@@ -38,9 +38,13 @@ typedef FetcherFn = Future<HttpResponseData> Function(
 
 /// Direct-connection HTTP client mirroring Electron's Node HTTPS + direct proxy bypass.
 class DirectHttpClient {
+  static const Duration _connectTimeout = Duration(seconds: 20);
+  static const Duration _responseTimeout = Duration(seconds: 20);
+  static const Duration _bodyReadTimeout = Duration(seconds: 30);
+
   DirectHttpClient({required this.cookieJar}) {
     _client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 20)
+      ..connectionTimeout = _connectTimeout
       ..idleTimeout = const Duration(seconds: 15)
       ..autoUncompress = true
       ..findProxy = (_) => 'DIRECT';
@@ -107,7 +111,7 @@ class DirectHttpClient {
         req.add(encoded);
       }
 
-      final res = await req.close().timeout(const Duration(seconds: 20));
+      final res = await req.close().timeout(_responseTimeout);
       if (res.cookies.isNotEmpty) {
         cookieJar.absorbSetCookies(uri, res.cookies);
       }
@@ -125,25 +129,30 @@ class DirectHttpClient {
           status >= 300 &&
           status < 400 &&
           hop < maxRedirects) {
-        await res.drain<void>();
+        await res.drain<void>().timeout(_responseTimeout);
         currentUrl = uri.resolve(loc).toString();
         currentMethod = 'GET';
         currentBody = null;
         continue;
       }
 
-      final builder = BytesBuilder(copy: false);
-      await for (final chunk in res) {
-        builder.add(chunk);
-      }
+      final bytes = await _readResponseBytes(res).timeout(_bodyReadTimeout);
       return HttpResponseData(
         statusCode: status,
-        bytes: builder.takeBytes(),
+        bytes: bytes,
         headers: resHeaders,
       );
     }
 
     throw HttpException('重定向次数过多: $url');
+  }
+
+  Future<Uint8List> _readResponseBytes(HttpClientResponse res) async {
+    final builder = BytesBuilder(copy: false);
+    await for (final chunk in res) {
+      builder.add(chunk);
+    }
+    return builder.takeBytes();
   }
 
   void close() {
