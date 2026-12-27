@@ -12,18 +12,15 @@ import random
 import re
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from http.cookies import SimpleCookie
 from typing import Any, Callable, Optional
 from urllib.parse import quote, unquote, urlencode, urljoin, urlparse, parse_qs, urlunparse
-from zoneinfo import ZoneInfo
 
 import httpx
 
-from storage import is_activity_expired
-
-TZ_SHANGHAI = ZoneInfo("Asia/Shanghai")
+from storage import TZ_SHANGHAI, is_activity_expired, now_shanghai_iso
 
 K_DNF_QQ_CONNECT_APP_ID = "101491592"
 K_DNF_AMS_TARGET_QQ_APP_ID = "1107991855"
@@ -61,10 +58,6 @@ _COOKIE_NAME_RE = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
 _ASCII_VAL_RE = re.compile(r"^[\x20-\x7e]*$")
 
 
-def now_shanghai_iso() -> str:
-    return datetime.now(TZ_SHANGHAI).isoformat(timespec="seconds")
-
-
 def compute_gtk(skey_or_pskey: str) -> int:
     """Tencent g_tk / bkn (Times33 hash matching JS/Dart 32-bit signed semantics)."""
     h = 5381
@@ -81,6 +74,15 @@ def normalize_uin(raw_uin: Optional[str]) -> Optional[str]:
     if re.fullmatch(r"\d{5,15}", trimmed):
         return trimmed
     return None
+
+
+def _normalize_helper_uin(raw_uin: Optional[str]) -> str:
+    trimmed = str(raw_uin or "").strip()
+    if not trimmed:
+        return ""
+    if re.fullmatch(r"\d{5,15}", trimmed):
+        return trimmed
+    return re.sub(r"^QC:", "", trimmed, flags=re.IGNORECASE)
 
 
 def pick_gtk_secret(cookies: dict[str, str]) -> Optional[str]:
@@ -238,31 +240,28 @@ class CookieJar:
                     )
                 )
 
+    @staticmethod
+    def _domain_specificity_key(cookie: StoredCookie) -> tuple[int, int]:
+        dom = cookie.domain.lower()
+        wildcard = dom.startswith(".")
+        bare_len = len(dom) - 1 if wildcard else len(dom)
+        return (bare_len, 0 if wildcard else 1)
+
     def get_cookies_map_for_url(self, target_url: str) -> dict[str, str]:
         parsed = urlparse(target_url)
         target_host = (parsed.hostname or "dnf.qq.com").lower()
         valid = [c for c in self._cookies.values() if not c.is_expired]
         out: dict[str, str] = {}
 
-        # 1. Broad .qq.com cookies first
-        for c in valid:
-            dom = c.domain.lower()
-            if (
-                dom.endswith("qq.com")
-                and not c.matches_host("dnf.qq.com")
-                and not c.matches_host(target_host)
-                and dom in (".qq.com", "qq.com")
-            ):
-                out[c.name] = c.value
+        # 1. Broad .qq.com and dnf.qq.com cookies (least specific -> most specific)
+        matched_dnf = [c for c in valid if c.matches_host("dnf.qq.com")]
+        matched_dnf.sort(key=self._domain_specificity_key)
+        for c in matched_dnf:
+            out[c.name] = c.value
 
-        # 2. dnf.qq.com cookies
-        for c in valid:
-            if c.matches_host("dnf.qq.com"):
-                out[c.name] = c.value
-
-        # 3. Target host cookies (most specific wins)
+        # 2. Target host cookies (highest priority; most specific wins)
         matched = [c for c in valid if c.matches_host(target_host)]
-        matched.sort(key=lambda c: len(c.domain))
+        matched.sort(key=self._domain_specificity_key)
         for c in matched:
             out[c.name] = c.value
         return out
@@ -1179,6 +1178,39 @@ def build_clsq_verify_header(token: str, uin: str, user_id: str) -> str:
     return base64.b64encode(f"{token};{uin};{user_id}".encode("utf-8")).decode("ascii")
 
 
+def extract_moment_id_from_payload(payload: Any) -> Optional[str]:
+    if not isinstance(payload, dict):
+        return None
+    data = payload.get("data")
+    candidates: list[Any] = []
+    if isinstance(data, dict):
+        candidates.extend(
+            data.get(k)
+            for k in ("list", "moments", "momentList", "feedList", "feeds", "items")
+        )
+    candidates.append(payload.get("list"))
+    if isinstance(data, list):
+        candidates.append(data)
+    for arr in candidates:
+        if not isinstance(arr, list):
+            continue
+        for entry in arr:
+            if not isinstance(entry, dict):
+                continue
+            nested = entry.get("moment") if isinstance(entry.get("moment"), dict) else entry
+            mid = str(
+                nested.get("momentId")
+                or nested.get("id")
+                or nested.get("iId")
+                or entry.get("momentId")
+                or entry.get("id")
+                or ""
+            ).strip()
+            if mid and mid != "0":
+                return mid
+    return None
+
+
 def extract_circle_id_from_payload(payload: Any) -> Optional[str]:
     if not isinstance(payload, dict):
         return None
@@ -1279,8 +1311,7 @@ async def run_chronicle_automation(
             "timestamp": timestamp,
         }
 
-    raw_uin = str(helper.get("uin") or account.get("uin") or "")
-    uin = raw_uin if re.fullmatch(r"\d{5,15}", raw_uin) else re.sub(r"^QC:", "", raw_uin, flags=re.IGNORECASE)
+    uin = _normalize_helper_uin(helper.get("uin") or account.get("uin"))
     s_partition = str(account.get("areaId") or "").strip()
     s_role_id = str(account.get("roleId") or "").strip()
     unique_role_id = str(helper.get("uniqueRoleId") or "").strip() or s_role_id
@@ -1485,31 +1516,10 @@ async def run_chronicle_automation(
         )
         for ep, ex in endpoints:
             feed = await native_post(ep, ex)
-            data = feed.get("data")
-            candidates: list[Any] = []
-            if isinstance(data, dict):
-                candidates.extend(
-                    data.get(k)
-                    for k in ("list", "moments", "momentList", "feedList", "feeds", "items")
-                )
-            elif isinstance(data, list):
-                candidates.append(data)
-            candidates.append(feed.get("list"))
-            for arr in candidates:
-                if isinstance(arr, list) and arr and isinstance(arr[0], dict):
-                    first = arr[0]
-                    nested = first["moment"] if isinstance(first.get("moment"), dict) else first
-                    mid = str(
-                        nested.get("momentId")
-                        or nested.get("id")
-                        or nested.get("iId")
-                        or first.get("momentId")
-                        or first.get("id")
-                        or ""
-                    )
-                    if mid:
-                        cached_moment_id = mid
-                        return mid
+            mid = extract_moment_id_from_payload(feed)
+            if mid:
+                cached_moment_id = mid
+                return mid
         return None
 
     async def execute_native_behavior(task: dict[str, Any]) -> None:
@@ -2295,8 +2305,7 @@ async def run_helper_act_automation(
             "timestamp": timestamp,
         }
 
-    raw_uin = str(helper.get("uin") or account.get("uin") or "")
-    uin = raw_uin if re.match(r"^\d{5,15}$", raw_uin) else re.sub(r"^QC:", "", raw_uin, flags=re.IGNORECASE)
+    uin = _normalize_helper_uin(helper.get("uin") or account.get("uin"))
     base_url = str(config.get("baseUrl") or "https://dzhu.qq.com/zangyi/activity/act").strip()
     route_prefix = str(config.get("routePrefix") or "treasure").strip()
     act_param_id = str(config.get("activityId") or "").strip()
@@ -2415,30 +2424,9 @@ async def run_helper_act_automation(
         for ep, ex in probes:
             try:
                 feed = await native_post(ep, ex)
-                data = feed.get("data")
-                candidates: list[Any] = []
-                if isinstance(data, dict):
-                    candidates.extend([data.get(k) for k in ("list", "moments", "momentList", "feedList", "feeds", "items")])
-                candidates.append(feed.get("list"))
-                if isinstance(data, list):
-                    candidates.append(data)
-                for arr in candidates:
-                    if not isinstance(arr, list):
-                        continue
-                    for entry in arr:
-                        if not isinstance(entry, dict):
-                            continue
-                        nested = entry.get("moment") if isinstance(entry.get("moment"), dict) else entry
-                        mid = str(
-                            nested.get("momentId")
-                            or nested.get("id")
-                            or nested.get("iId")
-                            or entry.get("momentId")
-                            or entry.get("id")
-                            or ""
-                        ).strip()
-                        if mid and mid != "0":
-                            return mid
+                mid = extract_moment_id_from_payload(feed)
+                if mid:
+                    return mid
             except Exception:
                 continue
         return None
@@ -2924,6 +2912,17 @@ async def refresh_helper_token_silently(
             if not new_user_id or not new_token:
                 return False, account, "静默续期未返回有效 token"
             raw_uin = re.sub(r"\D", "", str(data.get("uin") or ""))
+            expected_uin = normalize_uin(str(helper.get("uin") or account.get("uin") or ""))
+            refreshed_uin = normalize_uin(raw_uin)
+            existing_user_id = str(helper.get("userId") or "").strip()
+            if expected_uin and refreshed_uin:
+                same_identity = expected_uin == refreshed_uin
+            elif existing_user_id:
+                same_identity = new_user_id == existing_user_id
+            else:
+                same_identity = True
+            if not same_identity:
+                return False, account, "续期返回的账号与当前账号不一致"
             next_helper = {
                 **helper,
                 "userId": new_user_id,
@@ -3017,8 +3016,7 @@ async def probe_account_auth(
         if not user_id or not token:
             return "none", "DNF 助手未登录"
         try:
-            raw_uin = str(cur_helper.get("uin") or cur_account.get("uin") or "")
-            uin = raw_uin if re.fullmatch(r"\d{5,15}", raw_uin) else re.sub(r"^QC:", "", raw_uin, flags=re.IGNORECASE)
+            uin = _normalize_helper_uin(cur_helper.get("uin") or cur_account.get("uin"))
             sub_game_id = str(cur_helper.get("cGameId") or "").strip() or K_CHRONICLE_SUB_GAME_ID
             s_role_id = str(cur_account.get("roleId") or "").strip()
             unique_role_id = str(cur_helper.get("uniqueRoleId") or "").strip() or s_role_id
