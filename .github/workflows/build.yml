@@ -54,8 +54,10 @@ jobs:
           flutter analyze
           flutter test
           python -m unittest discover -s cloud -p 'test_*.py' -v
+          python -c "import tomllib; tomllib.load(open('cliff.toml', 'rb')); print('cliff.toml OK')"
 
   build-android:
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     needs: verify
     runs-on: ubuntu-latest
     steps:
@@ -132,6 +134,7 @@ jobs:
           if-no-files-found: error
 
   build-windows:
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     needs: verify
     runs-on: windows-latest
     steps:
@@ -160,6 +163,7 @@ jobs:
           if-no-files-found: error
 
   build-ohos:
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     needs: verify
     runs-on: ubuntu-latest
     steps:
@@ -255,7 +259,7 @@ jobs:
           if-no-files-found: error
 
   publish-release:
-    if: github.event_name != 'pull_request'
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     needs: [build-android, build-windows, build-ohos]
     runs-on: ubuntu-latest
     steps:
