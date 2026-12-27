@@ -85,7 +85,7 @@ String? extractUniqueRoleIdFromPayload(
   final matches = <({String uniqueRoleId, String roleId, bool isMain})>[];
   final seen = <Object>{};
 
-  void walk(dynamic node) {
+  void walk(Object? node) {
     if (node == null || (node is! Map && node is! List)) return;
     if (seen.contains(node)) return;
     seen.add(node);

@@ -211,7 +211,7 @@ class _SnifferPageState extends State<SnifferPage> {
                     _webCtrl = ctrl;
                     ctrl.addJavaScriptHandler(
                       handlerName: 'dnfSnifferCapture',
-                      callback: (args) {
+                      callback: (List<dynamic> args) {
                         if (args.isNotEmpty && args.first is Map) {
                           final map = Map<String, dynamic>.from(
                             args.first as Map,

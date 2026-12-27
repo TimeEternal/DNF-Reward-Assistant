@@ -163,14 +163,14 @@ Future<StepExecutionResult> runHelperActAutomation({
       final roleRes = await nativePost('/game/mainroles');
       final data = roleRes['data'];
       if (data is List && data.isNotEmpty) {
-        Map? chosen;
-        for (final item in data.whereType<Map>()) {
+        Map<dynamic, dynamic>? chosen;
+        for (final item in data.whereType<Map<dynamic, dynamic>>()) {
           if (parseDynamicInt(item['isMainRole']) == 1) {
             chosen = item;
             break;
           }
         }
-        chosen ??= data.whereType<Map>().firstOrNull;
+        chosen ??= data.whereType<Map<dynamic, dynamic>>().firstOrNull;
         if (chosen != null) {
           if (roleId.isEmpty) {
             roleId = (chosen['roleId'] ??
@@ -335,7 +335,10 @@ Future<StepExecutionResult> runHelperActAutomation({
     if (config.completeTasks) {
       final rawTasks = info['taskList'];
       final tasks = rawTasks is List
-          ? rawTasks.whereType<Map>().map(Map<String, dynamic>.from).toList()
+          ? rawTasks
+              .whereType<Map<dynamic, dynamic>>()
+              .map(Map<String, dynamic>.from)
+              .toList()
           : const <Map<String, dynamic>>[];
 
       var triggeredAny = false;
@@ -388,8 +391,10 @@ Future<StepExecutionResult> runHelperActAutomation({
             return buildAuthExpiredResult(const {'returnCode': -30003});
           }
           final updatedTasks = info['taskList'] is List
-              ? (info['taskList'] as List).whereType<Map>().toList()
-              : const <Map>[];
+              ? (info['taskList'] as List)
+                  .whereType<Map<dynamic, dynamic>>()
+                  .toList()
+              : const <Map<dynamic, dynamic>>[];
           final refreshedTask = updatedTasks
               .where((t) => (t['id'] ?? '').toString() == tId)
               .firstOrNull;
@@ -417,7 +422,7 @@ Future<StepExecutionResult> runHelperActAutomation({
 
       final claimableTasks = info['taskList'] is List
           ? (info['taskList'] as List)
-              .whereType<Map>()
+              .whereType<Map<dynamic, dynamic>>()
               .map(Map<String, dynamic>.from)
               .where((t) => parseDynamicInt(t['status']) == 1)
               .toList()
@@ -501,7 +506,7 @@ Future<StepExecutionResult> runHelperActAutomation({
     if (config.claimCumRewards) {
       final cumList = info['cumRewardList'] is List
           ? (info['cumRewardList'] as List)
-              .whereType<Map>()
+              .whereType<Map<dynamic, dynamic>>()
               .map(Map<String, dynamic>.from)
               .where((c) => parseDynamicInt(c['status']) == 1)
               .toList()
@@ -540,7 +545,10 @@ Future<StepExecutionResult> runHelperActAutomation({
       List<Map<String, dynamic>> getLiveExchangeList() {
         final raw = info['exchangeList'];
         return raw is List
-            ? raw.whereType<Map>().map(Map<String, dynamic>.from).toList()
+            ? raw
+                .whereType<Map<dynamic, dynamic>>()
+                .map(Map<String, dynamic>.from)
+                .toList()
             : const [];
       }
 

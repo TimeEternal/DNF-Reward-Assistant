@@ -63,13 +63,13 @@ List<DnfRegionGroup> parseDnfServerSelectJs(String jsText) {
     final decoded = jsonDecode(jsonCandidate);
     if (decoded is! List) return const [];
     final regions = <DnfRegionGroup>[];
-    for (final item in decoded.whereType<Map>()) {
+    for (final item in decoded.whereType<Map<dynamic, dynamic>>()) {
       final groupName = (item['t'] ?? '').toString().trim();
       final groupId = (item['v'] ?? '').toString().trim();
       final sub = item['opt_data_array'];
       final servers = <DnfServerItem>[];
       if (sub is List) {
-        for (final s in sub.whereType<Map>()) {
+        for (final s in sub.whereType<Map<dynamic, dynamic>>()) {
           final name = (s['t'] ?? '').toString().trim();
           final id = (s['v'] ?? '').toString().trim();
           final display = (s['display'] ?? '1').toString().trim();
@@ -260,8 +260,9 @@ DnfRolesQueryResult parseDnfRoleResult(String rawText, String areaId) {
   final segments =
       roleMsg.split('|').where((s) => s.trim().isNotEmpty).toList();
   final roles = <DnfRoleInfo>[];
-  final firstTokens =
-      segments.isNotEmpty ? segments.first.trim().split(RegExp(r'\s+')) : [];
+  final firstTokens = segments.isNotEmpty
+      ? segments.first.trim().split(RegExp(r'\s+'))
+      : const <String>[];
   final startIndex =
       firstTokens.length >= 2 && RegExp(r'^\d{4,}$').hasMatch(firstTokens.first)
           ? 0

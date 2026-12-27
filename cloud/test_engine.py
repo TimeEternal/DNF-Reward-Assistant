@@ -15,6 +15,7 @@ from engine import (  # noqa: E402
     build_step_request,
     compute_gtk,
     extract_circle_id_from_payload,
+    extract_moment_id_from_payload,
     extract_unique_role_id_from_payload,
     normalize_uin,
     parse_dnf_role_result,
@@ -136,6 +137,27 @@ class EngineUnitTests(unittest.TestCase):
         self.assertIn("iChartId=123", req["body"])
         self.assertIn("needGopenid=1", req["body"])
         self.assertIn("g_tk=2090756197", req["body"])
+
+    def test_cookie_jar_domain_specificity_and_moment_extract(self) -> None:
+        jar = CookieJar(
+            [
+                {"name": "p_skey", "value": "host_exact", "domain": "dnf.qq.com"},
+                {"name": "p_skey", "value": "sub_wildcard", "domain": ".dnf.qq.com"},
+                {"name": "p_skey", "value": "root_wildcard", "domain": ".qq.com"},
+                {"name": "p_skey", "value": "ams_exact", "domain": "comm.ams.game.qq.com"},
+            ]
+        )
+        self.assertEqual(jar.get_cookies_map_for_url("https://dnf.qq.com/")["p_skey"], "host_exact")
+        self.assertEqual(
+            jar.get_cookies_map_for_url("https://comm.ams.game.qq.com/ide/")["p_skey"],
+            "ams_exact",
+        )
+        self.assertEqual(
+            extract_moment_id_from_payload(
+                {"data": {"moments": [{"momentId": "0"}, {"moment": {"id": "554433"}}]}}
+            ),
+            "554433",
+        )
 
     def test_group_reports_by_iyuu_token(self) -> None:
         self.assertEqual(parse_iyuu_tokens(" TOK_A , TOK_B;TOK_A\nTOK_C "), ["TOK_A", "TOK_B", "TOK_C"])
@@ -442,6 +464,35 @@ class CloudHelperSilentRefreshTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(updated_holder), 1)
         self.assertEqual(updated_holder[0]["helperAuth"]["token"], "fresh-token")
         self.assertTrue(any("api.dnfhelper.qq.com/user/login" in u for u in calls))
+
+    async def test_refresh_helper_token_rejects_mismatched_account(self) -> None:
+        from unittest.mock import patch
+
+        from engine import HttpResponseData, refresh_helper_token_silently
+
+        async def fake_fetch(client, cookie_jar, url, *, method="GET", headers=None, body=None, follow_redirects=True):
+            return HttpResponseData(
+                status_code=200,
+                content=b'{"returnCode":0,"data":{"userId":"999999","token":"wrong-tok","uin":"87654321"}}',
+                headers={},
+            )
+
+        account = {
+            "uin": "12345678",
+            "helperAuth": {
+                "userId": "100000002",
+                "token": "old-tok",
+                "uin": "12345678",
+                "openid": "oid",
+                "accessToken": "at",
+            },
+        }
+        with patch("engine.direct_fetch", side_effect=fake_fetch):
+            ok, updated, msg = await refresh_helper_token_silently(None, account)  # type: ignore[arg-type]
+
+        self.assertFalse(ok)
+        self.assertEqual(updated["helperAuth"]["token"], "old-tok")
+        self.assertIn("不一致", msg)
 
     async def test_helper_act_automation_truncated_priority_exchange(self) -> None:
         import json
