@@ -191,9 +191,10 @@ class _AccountPageState extends State<AccountPage> {
             ? first.roles.first.roleId
             : '';
       });
-      widget.controller.roles = first.roles;
-      widget.controller.roleMessage =
-          '已定位到 ${first.areaName}，共 ${first.roles.length} 个角色';
+      widget.controller.selectDiscoveredArea(
+        first,
+        message: '已定位到 ${first.areaName}，共 ${first.roles.length} 个角色',
+      );
     }
   }
 
@@ -585,11 +586,16 @@ class _AccountPageState extends State<AccountPage> {
                                             setState(
                                               () => _refreshingAuth = true,
                                             );
-                                            await ctrl.refreshAuth();
+                                            try {
+                                              await ctrl.refreshAuth();
+                                            } finally {
+                                              if (mounted) {
+                                                setState(
+                                                  () => _refreshingAuth = false,
+                                                );
+                                              }
+                                            }
                                             if (!mounted) return;
-                                            setState(
-                                              () => _refreshingAuth = false,
-                                            );
                                             final msg = ctrl.auth?.message;
                                             if (msg != null &&
                                                 msg.isNotEmpty &&
@@ -816,9 +822,10 @@ class _AccountPageState extends State<AccountPage> {
                                                     ? item.roles.first.roleId
                                                     : '';
                                               });
-                                              ctrl.roles = item.roles;
-                                              ctrl.roleMessage =
-                                                  '已选中 ${item.areaName}';
+                                              ctrl.selectDiscoveredArea(
+                                                item,
+                                                message: '已选中 ${item.areaName}',
+                                              );
                                             },
                                           );
                                         }).toList(),

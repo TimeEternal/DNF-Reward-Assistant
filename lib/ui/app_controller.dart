@@ -96,7 +96,7 @@ class AppController extends ChangeNotifier {
 
   final DateTime Function() _now;
   late final ConfigStore configStore;
-  late final CloudSyncService cloudSyncService;
+  final CloudSyncService cloudSyncService = CloudSyncService();
   late final String _supportPath;
   final _sessions = <String, _AccountSession>{};
   late _AccountSession _active;
@@ -180,17 +180,19 @@ class AppController extends ChangeNotifier {
     Directory? supportDirectory,
     bool refreshRemote = true,
   }) async {
-    if (_initialized) return;
+    if (_initialized || _disposed) return;
     _refreshRemote = refreshRemote;
     final dir = supportDirectory ?? await getApplicationSupportDirectory();
+    if (_disposed) return;
     final sep = Platform.pathSeparator;
     _supportPath = dir.path;
     dataPath = '${dir.path}${sep}dnf-helper-data.json';
 
     configStore = ConfigStore(filePath: dataPath, now: _now);
     await configStore.init();
+    if (_disposed) return;
     _active = await _sessionFor(configStore.activeAccountId);
-    cloudSyncService = CloudSyncService();
+    if (_disposed) return;
 
     activities = configStore.getActivities();
 
@@ -202,6 +204,7 @@ class AppController extends ChangeNotifier {
     // Non-blocking background checks & automatic server activity distribution
     if (_refreshRemote) unawaited(_refreshActivitiesFromServerSilently());
     await refreshAuth();
+    if (_disposed) return;
     if (_refreshRemote) await loadServers();
   }
 
@@ -219,6 +222,10 @@ class AppController extends ChangeNotifier {
       logger: FileLogger(logDirPath: '$dir${sep}logs'),
     );
     await session.cookieJar.load();
+    if (_disposed) {
+      session.client.close();
+      return session;
+    }
     final opened = _sessions[id];
     if (opened != null) {
       session.client.close();
@@ -1283,6 +1290,16 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  void selectDiscoveredArea(DnfDiscoveredAreaRoles area, {String? message}) {
+    _roleRequest++;
+    roles = area.roles;
+    loadingRoles = false;
+    roleRawPreview = null;
+    roleMessage =
+        message ?? '已选中 ${area.areaName}，共 ${area.roles.length} 个角色';
+    notifyListeners();
+  }
+
   @override
   void notifyListeners() {
     if (!_disposed) super.notifyListeners();
@@ -1294,13 +1311,13 @@ class AppController extends ChangeNotifier {
     _dailyClaimTimer?.cancel();
     _expiryTimer?.cancel();
     _cancelToken?.cancel();
-    if (_initialized) {
-      for (final session in _sessions.values) {
-        session.client.close();
-      }
-      _login?.client.close();
-      cloudSyncService.close();
+    for (final session in _sessions.values) {
+      session.client.close();
     }
+    _sessions.clear();
+    _login?.client.close();
+    _login = null;
+    cloudSyncService.close();
     super.dispose();
   }
 }

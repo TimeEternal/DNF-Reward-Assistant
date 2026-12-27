@@ -110,7 +110,7 @@ class _QqLoginWebViewPageState extends State<QqLoginWebViewPage> {
   }
 
   Future<void> _handleDualOAuthCallback(String urlStr) async {
-    if (_exchanging) return;
+    if (_exchanging || !mounted) return;
     final frag = parseAuthRedirectFragment(urlStr);
     if (frag == null) return;
 
@@ -357,8 +357,10 @@ class _QqLoginWebViewPageState extends State<QqLoginWebViewPage> {
                         await Future<void>.delayed(
                           const Duration(milliseconds: 800),
                         );
-                        await ctrl.evaluateJavascript(
-                          source: '''
+                        if (!mounted) return;
+                        try {
+                          await ctrl.evaluateJavascript(
+                            source: '''
                               (function(){
                                 try {
                                   if (window.Milo && typeof window.Milo.loginByQQConnect === 'function') {
@@ -375,7 +377,8 @@ class _QqLoginWebViewPageState extends State<QqLoginWebViewPage> {
                                 } catch(e){}
                               })();
                             ''',
-                        );
+                          );
+                        } catch (_) {}
                       }
                     },
                   ),
