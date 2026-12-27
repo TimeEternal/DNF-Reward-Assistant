@@ -5,6 +5,7 @@ import 'package:crypto/crypto.dart';
 import '../../domain/models/account_models.dart';
 import '../../domain/models/activity_models.dart';
 import '../../domain/models/run_models.dart';
+import 'chronicle_content.dart';
 import 'direct_http_client.dart';
 import 'protocol_utils.dart';
 
@@ -69,7 +70,8 @@ String? extractCircleIdFromPayload(dynamic payload) {
     if (arr is! List) continue;
     for (final item in arr) {
       if (item is! Map) continue;
-      final raw = item['cleId'] ?? item['cirId'] ?? item['circleId'] ?? item['id'];
+      final raw =
+          item['cleId'] ?? item['cirId'] ?? item['circleId'] ?? item['id'];
       final str = raw?.toString().trim() ?? '';
       if (str.isNotEmpty && str != '0') return str;
     }
@@ -102,10 +104,9 @@ String? extractUniqueRoleIdFromPayload(
         obj['uniqueRoleId'] ?? obj['unique_role_id'] ?? obj['sUniqueRoleId'];
     if (rawUnique != null && rawUnique.toString().trim().isNotEmpty) {
       final uniqueStr = rawUnique.toString().trim();
-      final roleStr =
-          (obj['roleId'] ?? obj['sRoleId'] ?? obj['role_id'] ?? '')
-              .toString()
-              .trim();
+      final roleStr = (obj['roleId'] ?? obj['sRoleId'] ?? obj['role_id'] ?? '')
+          .toString()
+          .trim();
       final mainVal =
           obj['isMainRole'] ?? obj['is_main_role'] ?? obj['mainRole'] ?? 0;
       final isMain = int.tryParse(mainVal.toString()) == 1;
@@ -142,6 +143,359 @@ String _formatLocalDateYmd([DateTime? date]) {
 typedef SubLogCallback = void Function(RunLogLevel level, String message);
 typedef SleepFn = Future<void> Function(Duration duration);
 
+class _ChronicleRequest {
+  _ChronicleRequest({
+    required AccountProfile account,
+    required DnfHelperCredentials helper,
+    required this.fetcher,
+    String? sessionOpenid,
+    String? sessionAccessToken,
+  }) {
+    uin = normalizeHelperUin(helper.uin ?? account.uin);
+    userId = helper.userId.trim();
+    token = helper.token.trim();
+    // The native API requires a client identifier. Use the stable account ID
+    // to generate one without collecting device hardware identifiers.
+    nativeClientId = sha256
+        .convert(utf8.encode('dnf-helper-native:${account.id}:$userId'))
+        .toString()
+        .substring(0, 32);
+    sPartition = account.areaId.trim();
+    sRoleId = account.roleId.trim();
+    uniqueRoleId =
+        (helper.uniqueRoleId.isNotEmpty ? helper.uniqueRoleId : sRoleId).trim();
+    appOpenid = (helper.openid ?? sessionOpenid ?? '').trim();
+    accessToken = (helper.accessToken ?? sessionAccessToken ?? '').trim();
+
+    final kcCookieParts = <String>['acctype=qc'];
+    if (uin.isNotEmpty) kcCookieParts.add('uin=o0$uin');
+    if (appOpenid.isNotEmpty) {
+      kcCookieParts.addAll([
+        'openid=$appOpenid',
+        'openId=$appOpenid',
+        'appOpenid=$appOpenid',
+        'appOpenId=$appOpenid',
+      ]);
+    }
+    if (accessToken.isNotEmpty) {
+      kcCookieParts.addAll([
+        'access_token=$accessToken',
+        'accessToken=$accessToken',
+      ]);
+    }
+    kcCookieParts.addAll(['appid=$kChronicleAppId', 'appId=$kChronicleAppId']);
+    final kcCookieHeader = appOpenid.isNotEmpty && accessToken.isNotEmpty
+        ? kcCookieParts.join('; ')
+        : '';
+
+    baseHeaders = <String, String>{
+      'Clsq-Verify': buildClsqVerifyHeader(token, uin, userId),
+      'Referer': 'https://dzhu.qq.com/fe/dnf/calculation4.0/',
+      'Origin': 'https://dzhu.qq.com',
+      'User-Agent': kChronicleWebViewUa,
+      if (kcCookieHeader.isNotEmpty) 'Cookie': kcCookieHeader,
+    };
+
+    subGameId = helper.cGameId.isNotEmpty
+        ? helper.cGameId
+        : kChronicleSubGameId;
+  }
+
+  final FetcherFn fetcher;
+  late final String uin,
+      userId,
+      token,
+      sPartition,
+      sRoleId,
+      appOpenid,
+      accessToken,
+      subGameId;
+  late String uniqueRoleId;
+  late final Map<String, String> baseHeaders;
+  late final String nativeClientId;
+
+  Future<Map<String, dynamic>> nativePost(
+    String subPath, [
+    Map<String, String> extra = const {},
+  ]) async {
+    final payload = <String, String>{
+      'userId': userId,
+      'token': token,
+      'cGameId': kChronicleGameId,
+      'cCurrentGameId': subGameId,
+      'cDeviceId': nativeClientId,
+      'cChannelId': '2',
+      'gameId': kChronicleGameId,
+      'cLoginType': '1',
+      'cSystem': 'android',
+      'cClientVersionCode': kChronicleVersionCode,
+      'cClientVersionName': kChronicleVersionName,
+      'cRand': DateTime.now().millisecondsSinceEpoch.toString(),
+      'uin': uin,
+      ...extra,
+    };
+    final res = await fetcher(
+      '$_nativeApiBase$subPath',
+      method: 'POST',
+      headers: {
+        'Clsq-Verify': buildClsqVerifyHeader(token, uin, userId),
+        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+        'User-Agent': 'GameHelper/$kChronicleVersionName Android',
+      },
+      body: encodeFormParams(payload),
+      followRedirects: true,
+    );
+    return decodeJsonObjectOrError(res.textUtf8());
+  }
+
+  Future<void> resolveRole([SubLogCallback? onSubLog]) async {
+    if (uniqueRoleId.isEmpty || uniqueRoleId == sRoleId) {
+      final probes = <({String ep, Map<String, String> ex})>[
+        (ep: '/game/mainroles', ex: const {}),
+        (ep: '/game/allrolelistv2', ex: {'targetUserId': userId}),
+        (ep: '/game/allrolelist', ex: {'targetUserId': userId}),
+      ];
+      for (final p in probes) {
+        try {
+          final roleRes = await nativePost(p.ep, p.ex);
+          final resolved = extractUniqueRoleIdFromPayload(
+            roleRes,
+            targetRoleId: sRoleId,
+          );
+          if (resolved != null && resolved != sRoleId) {
+            uniqueRoleId = resolved;
+            onSubLog?.call(
+              RunLogLevel.info,
+              '编年有礼 4.0：已自动解析助手 uniqueRoleId=$uniqueRoleId',
+            );
+            break;
+          }
+        } catch (_) {}
+      }
+    }
+  }
+
+  Map<String, String> buildPeakFo() => {
+    'userId': userId,
+    'gameId': kChronicleGameId,
+    'sPartition': sPartition,
+    'sRoleId': sRoleId,
+    'game_code': 'dnf',
+    'token': token,
+    'uin': uin,
+    'uniqueRoleId': uniqueRoleId,
+    'openid': '',
+    if (appOpenid.isNotEmpty) 'appOpenid': appOpenid,
+    if (accessToken.isNotEmpty) 'accessToken': accessToken,
+  };
+
+  Map<String, String> buildBaseFo() => {
+    ...buildPeakFo(),
+    'cGameId': subGameId,
+    'cCurrentGameId': subGameId,
+    'cSystem': 'android',
+    'cClientVersionCode': kChronicleVersionCode,
+    'cClientVersionName': kChronicleVersionName,
+  };
+
+  Future<Map<String, dynamic>> yoyoPost(
+    String subPath, [
+    Map<String, String> extra = const {},
+  ]) async {
+    final path = '/yoyo$subPath';
+    final payload = <String, String>{
+      ...buildBaseFo(),
+      ...extra,
+      'cRand': DateTime.now().millisecondsSinceEpoch.toString(),
+      'tghappid': kChronicleTghAppId,
+    };
+    final sig = signChronicleRequest('POST', path, payload);
+    final body = encodeFormParams({...payload, 'sig': sig});
+    final res = await fetcher(
+      '$_yoyoBase$subPath',
+      method: 'POST',
+      headers: {
+        ...baseHeaders,
+        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+      },
+      body: body,
+      followRedirects: true,
+    );
+    return decodeJsonObjectOrError(res.textUtf8());
+  }
+}
+
+class ChroniclePartnerSession {
+  const ChroniclePartnerSession({
+    required this.account,
+    required this.fetcher,
+    this.sessionOpenid,
+    this.sessionAccessToken,
+  });
+
+  final AccountProfile account;
+  final FetcherFn fetcher;
+  final String? sessionOpenid;
+  final String? sessionAccessToken;
+
+  Future<_ChronicleRequest> _request() async {
+    final helper = account.helperAuth;
+    if (helper == null || !helper.isValid) {
+      throw _PartnerException('${account.displayName} 请先登录 DNF 助手');
+    }
+    final request = _ChronicleRequest(
+      account: account,
+      helper: helper,
+      fetcher: fetcher,
+      sessionOpenid: sessionOpenid,
+      sessionAccessToken: sessionAccessToken,
+    );
+    await request.resolveRole();
+    return request;
+  }
+
+  Future<({ChroniclePartnerInfo? info, String? message})> queryPartner() async {
+    try {
+      final request = await _request();
+      final info = await _getPartnerStatus(request, account.displayName);
+      return (info: info, message: null);
+    } on _PartnerException catch (error) {
+      return (info: null, message: error.message);
+    } catch (_) {
+      return (info: null, message: '暂时无法连接编年有礼服务');
+    }
+  }
+}
+
+class _PartnerException implements Exception {
+  const _PartnerException(this.message);
+  final String message;
+}
+
+typedef ChroniclePartnerInfo = ({
+  bool hasPartner,
+  String partnerUserId,
+  String partnerEncodeUserId,
+  String partnerNickname,
+});
+
+bool? _partnerFlag(dynamic value) {
+  if (value is bool) return value;
+  return switch (parseDynamicInt(value)) {
+    0 => false,
+    1 => true,
+    _ => null,
+  };
+}
+
+Future<String> _getPartnerEncodeId(
+  _ChronicleRequest request,
+  String name,
+) async {
+  final response = await request.yoyoPost('/dnf/getcheatguardbinding');
+  final data = response['data'];
+  if (parseDynamicInt(response['returnCode']) != 0 ||
+      data is! Map ||
+      _partnerFlag(data['is_allow_enter']) != true ||
+      _partnerFlag(data['is_need_transfer']) == true) {
+    throw _PartnerException('$name 暂时无法进入编年有礼，请检查助手登录与活动资格');
+  }
+  final id = data['encodeUserId']?.toString().trim() ?? '';
+  if (id.isEmpty) {
+    throw _PartnerException('$name 未取得编年有礼邀请标识');
+  }
+  return id;
+}
+
+Future<ChroniclePartnerInfo> _getPartnerStatus(
+  _ChronicleRequest request,
+  String name,
+) async {
+  final response = await request.yoyoPost('/dnf/getusertasklist');
+  final data = response['data'];
+  if (parseDynamicInt(response['returnCode']) != 0 || data is! Map) {
+    throw _PartnerException('$name 无法查询搭档状态，请检查助手登录');
+  }
+  final hasPartner = _partnerFlag(data['hasPartner']);
+  if (hasPartner == null) {
+    throw _PartnerException('$name 的搭档状态不可用，请稍后重试');
+  }
+  return (
+    hasPartner: hasPartner,
+    partnerUserId: data['pUserId']?.toString().trim() ?? '',
+    partnerEncodeUserId: data['pEncodeUserId']?.toString().trim() ?? '',
+    partnerNickname: data['pNickname']?.toString().trim() ?? '',
+  );
+}
+
+/// Binds two locally authorized accounts through the Chronicle 4.0 invite flow.
+/// The official bind operation establishes a reciprocal partnership in one call.
+Future<({bool ok, String message})> bindChroniclePartners({
+  required ChroniclePartnerSession first,
+  required ChroniclePartnerSession second,
+}) async {
+  final firstName = first.account.displayName;
+  final secondName = second.account.displayName;
+  bool matches(ChroniclePartnerInfo status, String userId, String encodeId) =>
+      status.hasPartner &&
+      (status.partnerUserId == userId ||
+          status.partnerEncodeUserId == encodeId);
+
+  try {
+    if (first.account.id == second.account.id) {
+      return (ok: false, message: '请选择两个不同的 QQ 账号');
+    }
+    final a = await first._request();
+    final b = await second._request();
+    if (a.userId == b.userId || (a.uin.isNotEmpty && a.uin == b.uin)) {
+      return (ok: false, message: '请选择两个不同的 QQ 账号');
+    }
+    final aId = await _getPartnerEncodeId(a, firstName);
+    final bId = await _getPartnerEncodeId(b, secondName);
+    if (aId == bId) {
+      return (ok: false, message: '两个账号的编年邀请标识相同');
+    }
+    final aStatus = await _getPartnerStatus(a, firstName);
+    final bStatus = await _getPartnerStatus(b, secondName);
+    if (matches(aStatus, b.userId, bId) && matches(bStatus, a.userId, aId)) {
+      return (ok: true, message: '双方已互为编年有礼搭档');
+    }
+    if (aStatus.hasPartner || bStatus.hasPartner) {
+      return (ok: false, message: '至少一个账号已有搭档，请先在官方活动页面确认搭档关系');
+    }
+
+    // A network interruption can occur after the official service has processed
+    // the bind. Query both sides before reporting the outcome or allowing retry.
+    Map<String, dynamic>? bindResponse;
+    try {
+      bindResponse = await a.yoyoPost('/dnf/binduserpartner', {
+        'pEncodeUserId': bId,
+        'isBind': '1',
+      });
+    } catch (_) {}
+    try {
+      final afterA = await _getPartnerStatus(a, firstName);
+      final afterB = await _getPartnerStatus(b, secondName);
+      if (matches(afterA, b.userId, bId) && matches(afterB, a.userId, aId)) {
+        return (ok: true, message: '编年有礼搭档绑定成功');
+      }
+    } catch (_) {
+      return (ok: false, message: '绑定结果暂时无法确认，请稍后重新查询');
+    }
+    final code = parseDynamicInt(bindResponse?['result']);
+    return (
+      ok: false,
+      message: code == null || code == 0
+          ? '双方搭档状态尚未确认，请稍后重试'
+          : '官方绑定失败（$code），请检查活动资格和搭档状态',
+    );
+  } on _PartnerException catch (e) {
+    return (ok: false, message: e.message);
+  } catch (_) {
+    return (ok: false, message: '无法连接编年有礼服务，请稍后重试');
+  }
+}
+
 Future<StepExecutionResult> runChronicleAutomation({
   required AccountProfile account,
   required String activityId,
@@ -176,152 +530,23 @@ Future<StepExecutionResult> runChronicleAutomation({
     );
   }
 
-  final uin = normalizeHelperUin(helper.uin ?? account.uin);
-  final userId = helper.userId.trim();
-  final token = helper.token.trim();
-  final sPartition = account.areaId.trim();
-  final sRoleId = account.roleId.trim();
-  var uniqueRoleId =
-      (helper.uniqueRoleId.isNotEmpty ? helper.uniqueRoleId : sRoleId).trim();
-  final appOpenid = (helper.openid ?? sessionOpenid ?? '').trim();
-  final accessToken = (helper.accessToken ?? sessionAccessToken ?? '').trim();
-
-  final kcCookieParts = <String>['acctype=qc'];
-  if (uin.isNotEmpty) kcCookieParts.add('uin=o0$uin');
-  if (appOpenid.isNotEmpty) {
-    kcCookieParts.addAll([
-      'openid=$appOpenid',
-      'openId=$appOpenid',
-      'appOpenid=$appOpenid',
-      'appOpenId=$appOpenid',
-    ]);
-  }
-  if (accessToken.isNotEmpty) {
-    kcCookieParts
-        .addAll(['access_token=$accessToken', 'accessToken=$accessToken']);
-  }
-  kcCookieParts
-      .addAll(['appid=$kChronicleAppId', 'appId=$kChronicleAppId']);
-  final kcCookieHeader =
-      appOpenid.isNotEmpty && accessToken.isNotEmpty
-          ? kcCookieParts.join('; ')
-          : '';
-
-  final baseHeaders = <String, String>{
-    'Clsq-Verify': buildClsqVerifyHeader(token, uin, userId),
-    'Referer': 'https://dzhu.qq.com/fe/dnf/calculation4.0/',
-    'Origin': 'https://dzhu.qq.com',
-    'User-Agent': kChronicleWebViewUa,
-    if (kcCookieHeader.isNotEmpty) 'Cookie': kcCookieHeader,
-  };
-
-  final subGameId =
-      helper.cGameId.isNotEmpty ? helper.cGameId : kChronicleSubGameId;
-
-  Future<Map<String, dynamic>> nativePost(
-    String subPath, [
-    Map<String, String> extra = const {},
-  ]) async {
-    final payload = <String, String>{
-      'userId': userId,
-      'token': token,
-      'cGameId': kChronicleGameId,
-      'cCurrentGameId': subGameId,
-      'gameId': kChronicleGameId,
-      'cLoginType': '1',
-      'cSystem': 'android',
-      'cClientVersionCode': kChronicleVersionCode,
-      'cClientVersionName': kChronicleVersionName,
-      'cRand': DateTime.now().millisecondsSinceEpoch.toString(),
-      'uin': uin,
-      ...extra,
-    };
-    final res = await fetcher(
-      '$_nativeApiBase$subPath',
-      method: 'POST',
-      headers: {
-        'Clsq-Verify': buildClsqVerifyHeader(token, uin, userId),
-        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-        'User-Agent': 'GameHelper/$kChronicleVersionName Android',
-      },
-      body: encodeFormParams(payload),
-      followRedirects: true,
-    );
-    return decodeJsonObjectOrError(res.textUtf8());
-  }
-
-  // Resolve 10-digit Assistant uniqueRoleId when only 8-digit game roleId is saved
-  if (uniqueRoleId.isEmpty || uniqueRoleId == sRoleId) {
-    final probes = <({String ep, Map<String, String> ex})>[
-      (ep: '/game/mainroles', ex: const {}),
-      (ep: '/game/allrolelistv2', ex: {'targetUserId': userId}),
-      (ep: '/game/allrolelist', ex: {'targetUserId': userId}),
-    ];
-    for (final p in probes) {
-      try {
-        final roleRes = await nativePost(p.ep, p.ex);
-        final resolved =
-            extractUniqueRoleIdFromPayload(roleRes, targetRoleId: sRoleId);
-        if (resolved != null && resolved != sRoleId) {
-          uniqueRoleId = resolved;
-          onSubLog?.call(
-            RunLogLevel.info,
-            '编年有礼 4.0：已自动解析助手 uniqueRoleId=$uniqueRoleId',
-          );
-          break;
-        }
-      } catch (_) {}
-    }
-  }
-
-  Map<String, String> buildPeakFo() => {
-        'userId': userId,
-        'gameId': kChronicleGameId,
-        'sPartition': sPartition,
-        'sRoleId': sRoleId,
-        'game_code': 'dnf',
-        'token': token,
-        'uin': uin,
-        'uniqueRoleId': uniqueRoleId,
-        'openid': '',
-        if (appOpenid.isNotEmpty) 'appOpenid': appOpenid,
-        if (accessToken.isNotEmpty) 'accessToken': accessToken,
-      };
-
-  Map<String, String> buildBaseFo() => {
-        ...buildPeakFo(),
-        'cGameId': subGameId,
-        'cCurrentGameId': subGameId,
-        'cSystem': 'android',
-        'cClientVersionCode': kChronicleVersionCode,
-        'cClientVersionName': kChronicleVersionName,
-      };
-
-  Future<Map<String, dynamic>> yoyoPost(
-    String subPath, [
-    Map<String, String> extra = const {},
-  ]) async {
-    final path = '/yoyo$subPath';
-    final payload = <String, String>{
-      ...buildBaseFo(),
-      ...extra,
-      'cRand': DateTime.now().millisecondsSinceEpoch.toString(),
-      'tghappid': kChronicleTghAppId,
-    };
-    final sig = signChronicleRequest('POST', path, payload);
-    final body = encodeFormParams({...payload, 'sig': sig});
-    final res = await fetcher(
-      '$_yoyoBase$subPath',
-      method: 'POST',
-      headers: {
-        ...baseHeaders,
-        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-      },
-      body: body,
-      followRedirects: true,
-    );
-    return decodeJsonObjectOrError(res.textUtf8());
-  }
+  final request = _ChronicleRequest(
+    account: account,
+    helper: helper,
+    fetcher: fetcher,
+    sessionOpenid: sessionOpenid,
+    sessionAccessToken: sessionAccessToken,
+  );
+  await request.resolveRole(onSubLog);
+  final userId = request.userId;
+  final sRoleId = request.sRoleId;
+  final uniqueRoleId = request.uniqueRoleId;
+  final accessToken = request.accessToken;
+  final subGameId = request.subGameId;
+  final nativePost = request.nativePost;
+  final yoyoPost = request.yoyoPost;
+  final buildPeakFo = request.buildPeakFo;
+  final baseHeaders = request.baseHeaders;
 
   Future<Map<String, dynamic>> peakGet(
     String subPath, [
@@ -370,11 +595,24 @@ Future<StepExecutionResult> runChronicleAutomation({
     return null;
   }
 
-  Future<void> executeNativeBehavior(Map<String, dynamic> task) async {
+  bool isContentBrowseTask(Map<String, dynamic> task) =>
+      parseDynamicInt(task['mActionId']) == 43 ||
+      RegExp(r'(?:浏览|阅读).*(?:内容|文章|资讯)').hasMatch((task['name'] ?? '').toString());
+
+  Future<bool> executeNativeBehavior(Map<String, dynamic> task) async {
     final name = (task['name'] ?? '').toString();
     final actionId = (task['mActionId'] ?? '').toString();
 
-    if (RegExp(r'排行').hasMatch(name)) {
+    if (isContentBrowseTask(task)) {
+      final browsed = await browseChronicleContent(
+        nativePost: nativePost,
+        gameId: kChronicleGameId,
+        subGameId: subGameId,
+        delay: delay,
+        onLog: onSubLog,
+      );
+      if (!browsed) return false;
+    } else if (RegExp(r'排行').hasMatch(name)) {
       final locRes = await yoyoPost('/share/getalllocations');
       final profRes = await yoyoPost(
         '/share/getlbsprofessionlist',
@@ -485,27 +723,14 @@ Future<StepExecutionResult> runChronicleAutomation({
           '编年行为[浏览动态] => momentId=$momentId, ret=${detailRes['returnCode'] ?? detailRes['result'] ?? 'ok'}',
         );
       } else {
-        final infoList = await nativePost(
-          '/game/listinfov2',
-          {'page': '1', 'pageSize': '10', 'type': '0'},
+        final browsed = await browseChronicleContent(
+          nativePost: nativePost,
+          gameId: kChronicleGameId,
+          subGameId: subGameId,
+          delay: delay,
+          onLog: onSubLog,
         );
-        final data = infoList['data'];
-        final arr =
-            data is Map && data['list'] is List ? data['list'] as List : const [];
-        final first =
-            arr.isNotEmpty && arr.first is Map ? arr.first as Map : const {};
-        final infoId =
-            (first['iInfoId'] ?? first['infoId'] ?? first['id'] ?? '').toString();
-        final detailRes = infoId.isNotEmpty
-            ? await nativePost(
-                '/game/infocolumndetail',
-                {'infoId': infoId, 'iInfoId': infoId},
-              )
-            : infoList;
-        onSubLog?.call(
-          RunLogLevel.info,
-          '编年行为[浏览资讯] => infoId=${infoId.isNotEmpty ? infoId : 'list'}, ret=${detailRes['returnCode'] ?? detailRes['result'] ?? 'ok'}',
-        );
+        if (!browsed) return false;
       }
     }
 
@@ -518,12 +743,15 @@ Future<StepExecutionResult> runChronicleAutomation({
         '编年上报 actionreport【${name.isNotEmpty ? name : actionId}】(actionId=$actionId) => ret=$repCode${repMsg.isNotEmpty ? ' ($repMsg)' : ''}',
       );
     }
+    return true;
   }
 
   final rewards = <String>[];
   var claimedExpCount = 0;
   var claimedGiftCount = 0;
   var reportedCount = 0;
+  var pendingContentTask = false;
+  var pendingContentReward = false;
 
   try {
     final taskRes = await yoyoPost('/dnf/getusertasklist');
@@ -581,9 +809,12 @@ Future<StepExecutionResult> runChronicleAutomation({
             !RegExp(r'签到|地下城|登录游戏|在线|通关').hasMatch(name);
       }).toList();
 
+      var contentReported = false;
       for (final task in unfinished) {
-        await executeNativeBehavior(task);
-        reportedCount++;
+        if (await executeNativeBehavior(task)) {
+          reportedCount++;
+          if (isContentBrowseTask(task)) contentReported = true;
+        }
         await delay(const Duration(milliseconds: 600));
       }
 
@@ -592,6 +823,21 @@ Future<StepExecutionResult> runChronicleAutomation({
         final refreshedList = extractTasks(refreshed);
         if (refreshedList.isNotEmpty) {
           tasks = refreshedList;
+        }
+        // Native reading records can reach the activity service asynchronously.
+        // Recheck the official state without repeating the browsing requests.
+        if (contentReported) {
+          for (final seconds in [1, 2]) {
+            if (!tasks.any((task) =>
+                isContentBrowseTask(task) && parseDynamicInt(task['mStatus']) == 0)) {
+              break;
+            }
+            await delay(Duration(seconds: seconds));
+            final next = extractTasks(await yoyoPost('/dnf/getusertasklist'));
+            if (next.isNotEmpty) tasks = next;
+          }
+        }
+        if (tasks.isNotEmpty) {
           for (final u in unfinished) {
             final uId = (u['mActionId'] ?? '').toString();
             final after = tasks.cast<Map<String, dynamic>?>().firstWhere(
@@ -607,6 +853,9 @@ Future<StepExecutionResult> runChronicleAutomation({
           }
         }
       }
+      pendingContentTask = tasks.any(
+        (task) => isContentBrowseTask(task) && parseDynamicInt(task['mStatus']) == 0,
+      );
     }
 
     // 3. Claim task exp
@@ -633,6 +882,7 @@ Future<StepExecutionResult> runChronicleAutomation({
             rewards.add('${name.isNotEmpty ? name : mActionId} (+$mExp经验)');
             onSubLog?.call(RunLogLevel.success, '编年领经验成功：【$name】+$mExp');
           } else {
+            if (isContentBrowseTask(task)) pendingContentReward = true;
             onSubLog?.call(
               RunLogLevel.info,
               '编年任务【$name】：${claim['returnMsg'] ?? claim['msg'] ?? '不可领取'}',
@@ -896,6 +1146,11 @@ Future<StepExecutionResult> runChronicleAutomation({
     }
 
     final totalClaimed = claimedExpCount + claimedGiftCount;
+    var message = totalClaimed > 0
+        ? '编年有礼 4.0 完成：上报 $reportedCount 项行为，领取 $claimedExpCount 项经验、$claimedGiftCount 个礼包'
+        : '编年有礼 4.0 今日暂无更多可领奖励（已上报 $reportedCount 项行为）';
+    if (pendingContentTask) message += '；浏览内容任务尚未完成';
+    if (pendingContentReward) message += '；浏览内容经验尚未领取';
     return StepExecutionResult(
       stepId: stepId,
       stepName: stepName,
@@ -903,11 +1158,11 @@ Future<StepExecutionResult> runChronicleAutomation({
       activityName: activityName,
       outcome: totalClaimed > 0
           ? StepOutcome.success
+          : pendingContentTask || pendingContentReward
+          ? StepOutcome.notQualified
           : StepOutcome.alreadyClaimed,
       retCode: '0',
-      message: totalClaimed > 0
-          ? '编年有礼 4.0 完成：上报 $reportedCount 项行为，领取 $claimedExpCount 项经验、$claimedGiftCount 个礼包'
-          : '编年有礼 4.0 今日暂无更多可领奖励（已上报 $reportedCount 项行为）',
+      message: message,
       rewards: rewards,
       rawPreview:
           'reported=$reportedCount, exp=$claimedExpCount, gifts=$claimedGiftCount',
