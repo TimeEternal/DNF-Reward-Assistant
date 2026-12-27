@@ -11,6 +11,13 @@ on:
       - 'LICENSE'
       - 'docs/**'
       - 'cloud/**'
+  pull_request:
+    branches:
+      - main
+    paths-ignore:
+      - 'README.md'
+      - 'LICENSE'
+      - 'docs/**'
   workflow_dispatch:
 
 permissions:
@@ -36,6 +43,7 @@ jobs:
         run: |
           flutter analyze
           flutter test
+          python3 -m unittest discover -s cloud -p 'test_*.py' -v
 
   build-android:
     needs: verify
@@ -237,6 +245,7 @@ jobs:
           if-no-files-found: error
 
   publish-release:
+    if: github.event_name != 'pull_request'
     needs: [build-android, build-windows, build-ohos]
     runs-on: ubuntu-latest
     steps:
