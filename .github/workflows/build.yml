@@ -11,6 +11,13 @@ on:
       - 'LICENSE'
       - 'docs/**'
       - 'cloud/**'
+  pull_request:
+    branches:
+      - main
+    paths-ignore:
+      - 'README.md'
+      - 'LICENSE'
+      - 'docs/**'
   workflow_dispatch:
 
 permissions:
@@ -32,12 +39,25 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: cloud/requirements.txt
+
+      - name: Install cloud Python dependencies
+        run: pip install -r cloud/requirements.txt
+
       - name: Static analysis & Unit tests
         run: |
           flutter analyze
           flutter test
+          python -m unittest discover -s cloud -p 'test_*.py' -v
+          python -c "import tomllib; tomllib.load(open('cliff.toml', 'rb')); print('cliff.toml OK')"
 
   build-android:
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     needs: verify
     runs-on: ubuntu-latest
     steps:
@@ -114,6 +134,7 @@ jobs:
           if-no-files-found: error
 
   build-windows:
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     needs: verify
     runs-on: windows-latest
     steps:
@@ -142,6 +163,7 @@ jobs:
           if-no-files-found: error
 
   build-ohos:
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     needs: verify
     runs-on: ubuntu-latest
     steps:
@@ -237,6 +259,7 @@ jobs:
           if-no-files-found: error
 
   publish-release:
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     needs: [build-android, build-windows, build-ohos]
     runs-on: ubuntu-latest
     steps:

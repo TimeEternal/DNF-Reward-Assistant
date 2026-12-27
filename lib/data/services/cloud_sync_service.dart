@@ -42,7 +42,9 @@ class CloudSyncService {
     }
 
     final res = await req.close().timeout(const Duration(seconds: 15));
-    final rawText = await utf8.decodeStream(res);
+    final rawText = await utf8.decodeStream(res).timeout(
+      const Duration(seconds: 20),
+    );
     Map<String, dynamic>? parsed;
     try {
       final decoded = jsonDecode(rawText);

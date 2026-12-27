@@ -104,7 +104,10 @@ def main() -> int:
         SIGN_DIR.mkdir(parents=True, exist_ok=True)
         raw_tar = base64.b64decode(bundle_b64)
         with tarfile.open(fileobj=io.BytesIO(raw_tar), mode="r:gz") as tf:
-            tf.extractall(SIGN_DIR)
+            if hasattr(tarfile, "data_filter"):
+                tf.extractall(SIGN_DIR, filter="data")
+            else:
+                tf.extractall(SIGN_DIR)
 
         cfg_src = SIGN_DIR / "sign-config.json5"
         if not cfg_src.exists():

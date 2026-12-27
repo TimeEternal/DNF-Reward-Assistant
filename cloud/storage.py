@@ -7,14 +7,22 @@ import json
 import os
 import re
 import secrets
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone, tzinfo
 from pathlib import Path
 from typing import Any, Callable, Optional
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from iyuu import parse_iyuu_tokens
 
-TZ_SHANGHAI = ZoneInfo("Asia/Shanghai")
+
+def _load_shanghai_tz() -> tzinfo:
+    try:
+        return ZoneInfo("Asia/Shanghai")
+    except ZoneInfoNotFoundError:
+        return timezone(timedelta(hours=8))
+
+
+TZ_SHANGHAI = _load_shanghai_tz()
 _TIME_RE = re.compile(r"^(\d{1,2}):(\d{2})$")
 _DATE_ONLY_RE = re.compile(r"^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$")
 _DATE_TIME_RE = re.compile(

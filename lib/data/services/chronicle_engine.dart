@@ -6,6 +6,7 @@ import '../../domain/models/account_models.dart';
 import '../../domain/models/activity_models.dart';
 import '../../domain/models/run_models.dart';
 import 'direct_http_client.dart';
+import 'protocol_utils.dart';
 
 const String kChronicleTghAppId = '1000045';
 const String kChronicleHmacSecret = 'nKJH89hh@8yoHJ98y&IOhIUt9hbOh98ht';
@@ -84,7 +85,7 @@ String? extractUniqueRoleIdFromPayload(
   final matches = <({String uniqueRoleId, String roleId, bool isMain})>[];
   final seen = <Object>{};
 
-  void walk(dynamic node) {
+  void walk(Object? node) {
     if (node == null || (node is! Map && node is! List)) return;
     if (seen.contains(node)) return;
     seen.add(node);
@@ -138,21 +139,6 @@ String _formatLocalDateYmd([DateTime? date]) {
   return '$y-$m-$day';
 }
 
-String _encodeForm(Map<String, String> params) {
-  return params.entries
-      .map(
-        (e) =>
-            '${Uri.encodeQueryComponent(e.key)}=${Uri.encodeQueryComponent(e.value)}',
-      )
-      .join('&');
-}
-
-int? _asInt(dynamic v) {
-  if (v is num) return v.toInt();
-  if (v is String) return int.tryParse(v);
-  return null;
-}
-
 typedef SubLogCallback = void Function(RunLogLevel level, String message);
 typedef SleepFn = Future<void> Function(Duration duration);
 
@@ -190,10 +176,7 @@ Future<StepExecutionResult> runChronicleAutomation({
     );
   }
 
-  final rawUin = helper.uin ?? account.uin ?? '';
-  final uin = RegExp(r'^\d{5,15}$').hasMatch(rawUin)
-      ? rawUin
-      : rawUin.replaceFirst(RegExp(r'^QC:', caseSensitive: false), '');
+  final uin = normalizeHelperUin(helper.uin ?? account.uin);
   final userId = helper.userId.trim();
   final token = helper.token.trim();
   final sPartition = account.areaId.trim();
@@ -261,18 +244,10 @@ Future<StepExecutionResult> runChronicleAutomation({
         'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
         'User-Agent': 'GameHelper/$kChronicleVersionName Android',
       },
-      body: _encodeForm(payload),
+      body: encodeFormParams(payload),
       followRedirects: true,
     );
-    final text = res.textUtf8();
-    try {
-      final decoded = jsonDecode(text);
-      if (decoded is Map<String, dynamic>) return decoded;
-    } catch (_) {}
-    return {
-      'returnCode': -1,
-      'returnMsg': text.length > 200 ? text.substring(0, 200) : text,
-    };
+    return decodeJsonObjectOrError(res.textUtf8());
   }
 
   // Resolve 10-digit Assistant uniqueRoleId when only 8-digit game roleId is saved
@@ -334,7 +309,7 @@ Future<StepExecutionResult> runChronicleAutomation({
       'tghappid': kChronicleTghAppId,
     };
     final sig = signChronicleRequest('POST', path, payload);
-    final body = _encodeForm({...payload, 'sig': sig});
+    final body = encodeFormParams({...payload, 'sig': sig});
     final res = await fetcher(
       '$_yoyoBase$subPath',
       method: 'POST',
@@ -345,15 +320,7 @@ Future<StepExecutionResult> runChronicleAutomation({
       body: body,
       followRedirects: true,
     );
-    final text = res.textUtf8();
-    try {
-      final decoded = jsonDecode(text);
-      if (decoded is Map<String, dynamic>) return decoded;
-    } catch (_) {}
-    return {
-      'returnCode': -1,
-      'returnMsg': text.length > 200 ? text.substring(0, 200) : text,
-    };
+    return decodeJsonObjectOrError(res.textUtf8());
   }
 
   Future<Map<String, dynamic>> peakGet(
@@ -369,22 +336,18 @@ Future<StepExecutionResult> runChronicleAutomation({
       'tghappid': kChronicleTghAppId,
     };
     final sig = signChronicleRequest('GET', path, query);
-    final qs = _encodeForm({...query, 'sig': sig});
+    final qs = encodeFormParams({...query, 'sig': sig});
     final res = await fetcher(
       '$_peakBase$subPath?$qs',
       method: 'GET',
       headers: baseHeaders,
       followRedirects: true,
     );
-    final text = res.textUtf8();
-    try {
-      final decoded = jsonDecode(text);
-      if (decoded is Map<String, dynamic>) return decoded;
-    } catch (_) {}
-    return {
-      'code': -1,
-      'msg_err': text.length > 200 ? text.substring(0, 200) : text,
-    };
+    return decodeJsonObjectOrError(
+      res.textUtf8(),
+      codeKey: 'code',
+      messageKey: 'msg_err',
+    );
   }
 
   String? cachedMomentId;
@@ -398,35 +361,10 @@ Future<StepExecutionResult> runChronicleAutomation({
     ];
     for (final item in endpoints) {
       final feed = await nativePost(item.ep, item.ex);
-      final data = feed['data'];
-      final candidates = <dynamic>[
-        if (data is Map) ...[
-          data['list'],
-          data['moments'],
-          data['momentList'],
-          data['feedList'],
-          data['feeds'],
-          data['items'],
-        ],
-        feed['list'],
-        if (data is List) data,
-      ];
-      for (final arr in candidates) {
-        if (arr is List && arr.isNotEmpty && arr.first is Map) {
-          final first = arr.first as Map;
-          final nested = first['moment'] is Map ? first['moment'] as Map : first;
-          final id = (nested['momentId'] ??
-                  nested['id'] ??
-                  nested['iId'] ??
-                  first['momentId'] ??
-                  first['id'] ??
-                  '')
-              .toString();
-          if (id.isNotEmpty) {
-            cachedMomentId = id;
-            return id;
-          }
-        }
+      final id = extractMomentIdFromPayload(feed);
+      if (id != null) {
+        cachedMomentId = id;
+        return id;
       }
     }
     return null;
@@ -589,7 +527,7 @@ Future<StepExecutionResult> runChronicleAutomation({
 
   try {
     final taskRes = await yoyoPost('/dnf/getusertasklist');
-    if (_asInt(taskRes['returnCode']) == -30003) {
+    if (parseDynamicInt(taskRes['returnCode']) == -30003) {
       final raw = jsonEncode(taskRes);
       return StepExecutionResult(
         stepId: stepId,
@@ -634,7 +572,7 @@ Future<StepExecutionResult> runChronicleAutomation({
     // 2. Report unfinished non-game tasks
     if (config.reportBehaviors) {
       final unfinished = tasks.where((t) {
-        final mStatus = _asInt(t['mStatus']);
+        final mStatus = parseDynamicInt(t['mStatus']);
         final mActionId = (t['mActionId'] ?? '').toString();
         final name = (t['name'] ?? '').toString();
         return mStatus == 0 &&
@@ -660,7 +598,7 @@ Future<StepExecutionResult> runChronicleAutomation({
                   (t) => (t?['mActionId'] ?? '').toString() == uId,
                   orElse: () => null,
                 );
-            if (after != null && _asInt(after['mStatus']) != 2) {
+            if (after != null && parseDynamicInt(after['mStatus']) != 2) {
               onSubLog?.call(
                 RunLogLevel.warn,
                 '编年任务【${after['name'] ?? uId}】(actionId=$uId, taskType=${after['taskType'] ?? ''}) 上报后状态仍为 mStatus=${after['mStatus']}，jumpUrl=${after['jumpUrl'] ?? ''}',
@@ -677,8 +615,8 @@ Future<StepExecutionResult> runChronicleAutomation({
       for (final task in tasks) {
         final name = (task['name'] ?? '').toString();
         final mActionId = (task['mActionId'] ?? '').toString();
-        final mStatus = _asInt(task['mStatus']);
-        final mExp = _asInt(task['mExp']) ?? 0;
+        final mStatus = parseDynamicInt(task['mStatus']);
+        final mExp = parseDynamicInt(task['mExp']) ?? 0;
         final isSignTask = mActionId == '001' || RegExp(r'签到').hasMatch(name);
 
         if (mActionId.isNotEmpty &&
@@ -688,8 +626,8 @@ Future<StepExecutionResult> runChronicleAutomation({
             'accType': 'qc',
             if (accessToken.isNotEmpty) 'accessToken': accessToken,
           });
-          if (_asInt(claim['result']) == 0 ||
-              _asInt(claim['returnCode']) == 0) {
+          if (parseDynamicInt(claim['result']) == 0 ||
+              parseDynamicInt(claim['returnCode']) == 0) {
             claimedExpCount++;
             if (isSignTask) signTaskClaimed = true;
             rewards.add('${name.isNotEmpty ? name : mActionId} (+$mExp经验)');
@@ -704,16 +642,16 @@ Future<StepExecutionResult> runChronicleAutomation({
         }
 
         final pActionId = (task['pActionId'] ?? '').toString();
-        final pStatus = _asInt(task['pStatus']);
-        final pExp = _asInt(task['pExp']) ?? 0;
+        final pStatus = parseDynamicInt(task['pStatus']);
+        final pExp = parseDynamicInt(task['pExp']) ?? 0;
         if (pActionId.isNotEmpty && pStatus == 2) {
           final claimP = await yoyoPost('/dnf/doactionincrexp', {
             'actionId': pActionId,
             'accType': 'qc',
             if (accessToken.isNotEmpty) 'accessToken': accessToken,
           });
-          if (_asInt(claimP['result']) == 0 ||
-              _asInt(claimP['returnCode']) == 0) {
+          if (parseDynamicInt(claimP['result']) == 0 ||
+              parseDynamicInt(claimP['returnCode']) == 0) {
             claimedExpCount++;
             rewards.add(
               '搭档奖励:${name.isNotEmpty ? name : pActionId} (+$pExp经验)',
@@ -755,7 +693,7 @@ Future<StepExecutionResult> runChronicleAutomation({
           'date': dateStr,
           'num': '1',
         });
-        if (sendRes['msg'] == 'success' || _asInt(sendRes['code']) == 200) {
+        if (sendRes['msg'] == 'success' || parseDynamicInt(sendRes['code']) == 200) {
           claimedGiftCount++;
           rewards.add(label);
           onSubLog?.call(RunLogLevel.success, '编年每日签到礼包领取成功：$label');
@@ -790,24 +728,24 @@ Future<StepExecutionResult> runChronicleAutomation({
       }
 
       if (todayMonthItem != null) {
-        if (_asInt(todayMonthItem['signStatus']) == 0 && !signTaskClaimed) {
+        if (parseDynamicInt(todayMonthItem['signStatus']) == 0 && !signTaskClaimed) {
           final signExp = await yoyoPost('/dnf/doactionincrexp', {
             'actionId': '001',
             'accType': 'qc',
             if (accessToken.isNotEmpty) 'accessToken': accessToken,
           });
-          if (_asInt(signExp['result']) == 0 ||
-              _asInt(signExp['returnCode']) == 0) {
+          if (parseDynamicInt(signExp['result']) == 0 ||
+              parseDynamicInt(signExp['returnCode']) == 0) {
             claimedExpCount++;
             signTaskClaimed = true;
-            final exp = _asInt(todayMonthItem['mExp']) ?? 10;
+            final exp = parseDynamicInt(todayMonthItem['mExp']) ?? 10;
             rewards.add('DNF助手签到 (+$exp经验)');
             onSubLog?.call(RunLogLevel.success, '编年助手签到成功：+$exp 经验');
           }
           await delay(const Duration(milliseconds: 400));
         }
 
-        if (_asInt(todayMonthItem['giftStatus']) == 0) {
+        if (parseDynamicInt(todayMonthItem['giftStatus']) == 0) {
           final itemDays = todayMonthItem['sDays']?.toString();
           final itemCode = todayMonthItem['sLbcode']?.toString();
           Map<String, dynamic>? matchedPeak;
@@ -833,7 +771,7 @@ Future<StepExecutionResult> runChronicleAutomation({
       }
 
       for (final gift in signGifts) {
-        final st = _asInt(gift['status']);
+        final st = parseDynamicInt(gift['status']);
         final code = (gift['sLbcode'] ?? '').toString();
         if ((st == 0 || st == 3) && code.isNotEmpty) {
           await claimOneSignGift(
@@ -845,8 +783,8 @@ Future<StepExecutionResult> runChronicleAutomation({
       }
 
       final cumRes = await yoyoPost('/dnf/signcumulativereward');
-      if (_asInt(cumRes['returnCode']) == 0 &&
-          _asInt(cumRes['result']) == 0 &&
+      if (parseDynamicInt(cumRes['returnCode']) == 0 &&
+          parseDynamicInt(cumRes['result']) == 0 &&
           cumRes['data'] is List &&
           (cumRes['data'] as List).isNotEmpty) {
         final list = (cumRes['data'] as List).whereType<Map<String, dynamic>>();
@@ -874,8 +812,8 @@ Future<StepExecutionResult> runChronicleAutomation({
         final raw = basicRes[entry.key];
         if (raw is! List) continue;
         for (final gift in raw.whereType<Map<String, dynamic>>()) {
-          if (_asInt(gift['isUsed']) == 0 &&
-              _asInt(gift['isLock']) == 0 &&
+          if (parseDynamicInt(gift['isUsed']) == 0 &&
+              parseDynamicInt(gift['isLock']) == 0 &&
               (gift['sLbCode'] ?? '').toString().isNotEmpty) {
             unclaimed.add((mold: entry.mold, gift: gift));
           }
@@ -888,8 +826,8 @@ Future<StepExecutionResult> runChronicleAutomation({
           '编年有礼 4.0：检测到 ${unclaimed.length} 个未领等级奖励，执行一键领取 (/peak/batchSend/basic)...',
         );
         final batchRes = await peakGet('/batchSend/basic', {'num': '1'});
-        final batchSendNum = _asInt(batchRes['sendNum']) ?? 0;
-        if (_asInt(batchRes['code']) == 200 && batchSendNum > 0) {
+        final batchSendNum = parseDynamicInt(batchRes['sendNum']) ?? 0;
+        if (parseDynamicInt(batchRes['code']) == 200 && batchSendNum > 0) {
           claimedGiftCount += batchSendNum;
           final batchGifts = batchRes['basicGifts'] is List
               ? (batchRes['basicGifts'] as List)
@@ -920,7 +858,7 @@ Future<StepExecutionResult> runChronicleAutomation({
             '编年等级奖励一键领取成功（共 $batchSendNum 个）：${names.join('、')}',
           );
         } else {
-          final batchCode = _asInt(batchRes['code']) ?? -1;
+          final batchCode = parseDynamicInt(batchRes['code']) ?? -1;
           onSubLog?.call(
             RunLogLevel.warn,
             '编年一键领取返回：${batchRes['msg_err'] ?? batchRes['msg'] ?? batchRes['code']} (code=${batchRes['code'] ?? ''})',
@@ -932,12 +870,12 @@ Future<StepExecutionResult> runChronicleAutomation({
               final sendRes = await peakGet('/send/basic', {
                 'isLock': '0',
                 'amsid': code,
-                'iLbSel1': (_asInt(u.gift['iLbSel1']) ?? 0).toString(),
+                'iLbSel1': (parseDynamicInt(u.gift['iLbSel1']) ?? 0).toString(),
                 'num': '1',
                 'mold': u.mold.toString(),
               });
               if (sendRes['msg'] == 'success' ||
-                  _asInt(sendRes['code']) == 200) {
+                  parseDynamicInt(sendRes['code']) == 200) {
                 claimedGiftCount++;
                 final label =
                     (u.gift['giftName'] ?? u.gift['sName'] ?? '等级礼包($code)')

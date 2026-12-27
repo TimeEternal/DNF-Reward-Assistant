@@ -10,6 +10,7 @@ import '../../../data/services/builtin_activities.dart';
 import '../../../data/services/cookie_jar_store.dart';
 import '../../../domain/models/activity_models.dart';
 import '../../app_controller.dart';
+import '../../core/expiry_date_picker.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/webview_cookie_sync.dart';
 
@@ -210,7 +211,7 @@ class _SnifferPageState extends State<SnifferPage> {
                     _webCtrl = ctrl;
                     ctrl.addJavaScriptHandler(
                       handlerName: 'dnfSnifferCapture',
-                      callback: (args) {
+                      callback: (List<dynamic> args) {
                         if (args.isNotEmpty && args.first is Map) {
                           final map = Map<String, dynamic>.from(
                             args.first as Map,
@@ -515,23 +516,13 @@ class _CapturedRequestsSheetState extends State<_CapturedRequestsSheet> {
   }
 
   Future<void> _pickExpiryDate() async {
-    final current = widget.controller.currentTime.toUtc().add(
-      const Duration(hours: 8),
-    );
-    final firstDate = DateTime(current.year, current.month, current.day);
-    final lastDate = DateTime(2035, 12, 31);
-    final picked = await showDatePicker(
-      context: context,
-      initialDate: firstDate.add(const Duration(days: 7)),
-      firstDate: firstDate,
-      lastDate: lastDate,
-      helpText: '选择活动截止日期（北京时间当日结束）',
+    final picked = await pickBeijingExpiryDate(
+      context,
+      now: widget.controller.currentTime,
+      currentExpiresAt: _expiresAt,
     );
     if (picked == null || !mounted) return;
-    final y = picked.year.toString().padLeft(4, '0');
-    final m = picked.month.toString().padLeft(2, '0');
-    final d = picked.day.toString().padLeft(2, '0');
-    setState(() => _expiresAt = '$y-$m-$d');
+    setState(() => _expiresAt = picked);
   }
 
   @override

@@ -8,7 +8,6 @@ import 'package:uuid/uuid.dart';
 
 import '../data/services/activity_runner.dart';
 import '../data/services/auth_service.dart';
-import '../data/services/builtin_activities.dart';
 import '../data/services/cloud_sync_service.dart';
 import '../data/services/config_store.dart';
 import '../data/services/cookie_jar_store.dart';
@@ -97,7 +96,7 @@ class AppController extends ChangeNotifier {
 
   final DateTime Function() _now;
   late final ConfigStore configStore;
-  late final CloudSyncService cloudSyncService;
+  final CloudSyncService cloudSyncService = CloudSyncService();
   late final String _supportPath;
   final _sessions = <String, _AccountSession>{};
   late _AccountSession _active;
@@ -181,17 +180,19 @@ class AppController extends ChangeNotifier {
     Directory? supportDirectory,
     bool refreshRemote = true,
   }) async {
-    if (_initialized) return;
+    if (_initialized || _disposed) return;
     _refreshRemote = refreshRemote;
     final dir = supportDirectory ?? await getApplicationSupportDirectory();
+    if (_disposed) return;
     final sep = Platform.pathSeparator;
     _supportPath = dir.path;
     dataPath = '${dir.path}${sep}dnf-helper-data.json';
 
     configStore = ConfigStore(filePath: dataPath, now: _now);
     await configStore.init();
+    if (_disposed) return;
     _active = await _sessionFor(configStore.activeAccountId);
-    cloudSyncService = CloudSyncService();
+    if (_disposed) return;
 
     activities = configStore.getActivities();
 
@@ -203,6 +204,7 @@ class AppController extends ChangeNotifier {
     // Non-blocking background checks & automatic server activity distribution
     if (_refreshRemote) unawaited(_refreshActivitiesFromServerSilently());
     await refreshAuth();
+    if (_disposed) return;
     if (_refreshRemote) await loadServers();
   }
 
@@ -220,6 +222,10 @@ class AppController extends ChangeNotifier {
       logger: FileLogger(logDirPath: '$dir${sep}logs'),
     );
     await session.cookieJar.load();
+    if (_disposed) {
+      session.client.close();
+      return session;
+    }
     final opened = _sessions[id];
     if (opened != null) {
       session.client.close();
@@ -888,38 +894,20 @@ class AppController extends ChangeNotifier {
       if (parsed.isEmpty) {
         return (ok: false, message: '未解析到有效活动配置');
       }
-      final currentNow = _now();
-      final builtinExpiries = {
-        for (final b in createBuiltinActivities(currentNow.toIso8601String()))
-          b.id: b.expiresAt,
-      };
-      var activeCount = 0;
-      var expiredCount = 0;
-      for (final item in parsed) {
-        final effectiveExpiry =
-            normalizeActivityExpiresAt(item.expiresAt) ??
-            builtinExpiries[item.id] ??
-            inferActivityExpiresAtFromName(
-              item.name,
-              referenceIso: item.createdAt.isNotEmpty
-                  ? item.createdAt
-                  : item.updatedAt,
-              fallbackNow: currentNow,
-            );
-        if (isActivityExpiredAt(effectiveExpiry, currentNow)) {
-          expiredCount++;
-        } else {
-          activeCount++;
-        }
-      }
-      activities = await configStore.importActivities(parsed);
+      final imported = await configStore.importActivitiesWithSummary(parsed);
+      activities = imported.activities;
       _armExpiryTimer();
       notifyListeners();
-      if (activeCount == 0) {
-        return (ok: false, message: '导入的 $expiredCount 个活动均已过期，未保留');
+      if (imported.importedCount == 0) {
+        return (
+          ok: false,
+          message: '导入的 ${imported.expiredCount} 个活动均已过期，未保留',
+        );
       }
-      final suffix = expiredCount > 0 ? '（已自动跳过 $expiredCount 个过期活动）' : '';
-      return (ok: true, message: '成功导入 $activeCount 个活动$suffix');
+      final suffix = imported.expiredCount > 0
+          ? '（已自动跳过 ${imported.expiredCount} 个过期活动）'
+          : '';
+      return (ok: true, message: '成功导入 ${imported.importedCount} 个活动$suffix');
     } catch (e) {
       return (ok: false, message: '导入解析失败：$e');
     }
@@ -1302,6 +1290,16 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  void selectDiscoveredArea(DnfDiscoveredAreaRoles area, {String? message}) {
+    _roleRequest++;
+    roles = area.roles;
+    loadingRoles = false;
+    roleRawPreview = null;
+    roleMessage =
+        message ?? '已选中 ${area.areaName}，共 ${area.roles.length} 个角色';
+    notifyListeners();
+  }
+
   @override
   void notifyListeners() {
     if (!_disposed) super.notifyListeners();
@@ -1313,13 +1311,13 @@ class AppController extends ChangeNotifier {
     _dailyClaimTimer?.cancel();
     _expiryTimer?.cancel();
     _cancelToken?.cancel();
-    if (_initialized) {
-      for (final session in _sessions.values) {
-        session.client.close();
-      }
-      _login?.client.close();
-      cloudSyncService.close();
+    for (final session in _sessions.values) {
+      session.client.close();
     }
+    _sessions.clear();
+    _login?.client.close();
+    _login = null;
+    cloudSyncService.close();
     super.dispose();
   }
 }

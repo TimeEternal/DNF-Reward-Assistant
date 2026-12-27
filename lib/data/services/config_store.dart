@@ -408,30 +408,52 @@ class ConfigStore {
         ];
       });
 
+  Future<({List<ActivityConfig> activities, int importedCount, int expiredCount})>
+  importActivitiesWithSummary(List<ActivityConfig> incoming) async {
+    var importedCount = 0;
+    var expiredCount = 0;
+    final nextActivities = await _changeActivities((activities) {
+      importedCount = 0;
+      expiredCount = 0;
+      final currentNow = _now();
+      final now = currentNow.toIso8601String();
+      final builtinExpiries = _builtinExpiryMap(createBuiltinActivities(now));
+      final list = activities.where((a) => !a.isExpiredAt(currentNow)).toList();
+      for (final item in incoming) {
+        if (item.id.isEmpty || item.name.isEmpty) continue;
+        final hydrated = _hydrateLegacyExpiry(
+          item,
+          builtinExpiries,
+          currentNow,
+        );
+        if (hydrated.isExpiredAt(currentNow)) {
+          expiredCount++;
+          continue;
+        }
+        importedCount++;
+        final sanitized = hydrated.copyWith(
+          createdAt: hydrated.createdAt.isEmpty ? now : hydrated.createdAt,
+          updatedAt: now,
+        );
+        final idx = list.indexWhere((a) => a.id == sanitized.id);
+        if (idx >= 0) {
+          list[idx] = sanitized;
+        } else {
+          list.insert(0, sanitized);
+        }
+      }
+      return list;
+    });
+    return (
+      activities: nextActivities,
+      importedCount: importedCount,
+      expiredCount: expiredCount,
+    );
+  }
+
   Future<List<ActivityConfig>> importActivities(
     List<ActivityConfig> incoming,
-  ) => _changeActivities((activities) {
-    final currentNow = _now();
-    final now = currentNow.toIso8601String();
-    final builtinExpiries = _builtinExpiryMap(createBuiltinActivities(now));
-    final list = activities.where((a) => !a.isExpiredAt(currentNow)).toList();
-    for (final item in incoming) {
-      if (item.id.isEmpty || item.name.isEmpty) continue;
-      final hydrated = _hydrateLegacyExpiry(item, builtinExpiries, currentNow);
-      if (hydrated.isExpiredAt(currentNow)) continue;
-      final sanitized = hydrated.copyWith(
-        createdAt: hydrated.createdAt.isEmpty ? now : hydrated.createdAt,
-        updatedAt: now,
-      );
-      final idx = list.indexWhere((a) => a.id == sanitized.id);
-      if (idx >= 0) {
-        list[idx] = sanitized;
-      } else {
-        list.insert(0, sanitized);
-      }
-    }
-    return list;
-  });
+  ) async => (await importActivitiesWithSummary(incoming)).activities;
 
   Future<List<ActivityConfig>> applyCloudActivities(
     List<ActivityConfig> cloudActivities,

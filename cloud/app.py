@@ -6,12 +6,10 @@ import asyncio
 import hmac
 import logging
 import os
-import secrets
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Optional
-from zoneinfo import ZoneInfo
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -27,6 +25,7 @@ from iyuu import (
     send_iyuu_message,
 )
 from storage import (
+    TZ_SHANGHAI,
     CloudStorage,
     filter_expired_activities,
     mask_token,
@@ -39,7 +38,6 @@ logging.basicConfig(
 )
 logger = logging.getLogger("dnf-helper-cloud")
 
-TZ_SHANGHAI = ZoneInfo("Asia/Shanghai")
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 

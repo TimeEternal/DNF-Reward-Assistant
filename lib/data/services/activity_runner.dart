@@ -148,6 +148,10 @@ Future<RunSummary> runActivitiesBatch({
       StepExecutionResult? finalResult;
 
       for (var attempt = 0; attempt <= maxRetries; attempt++) {
+        if (cancelToken?.isCancelled == true) {
+          emit(level: RunLogLevel.warn, message: '任务已被用户中止');
+          break outer;
+        }
         if (attempt > 0) {
           final backoffMs = 1500 * attempt;
           emit(
@@ -157,6 +161,10 @@ Future<RunSummary> runActivitiesBatch({
             message: '触发频控/繁忙，${backoffMs}ms 后进行第 $attempt 次重试...',
           );
           await delay(Duration(milliseconds: backoffMs));
+          if (cancelToken?.isCancelled == true) {
+            emit(level: RunLogLevel.warn, message: '任务已被用户中止');
+            break outer;
+          }
         }
 
         var res = await executeActivityStep(
@@ -195,7 +203,7 @@ Future<RunSummary> runActivitiesBatch({
               level: RunLogLevel.success,
               activityName: activity.name,
               stepName: step.name,
-              message: 'DNF 助手无感续期成功，正在自动重试当前编年步骤...',
+              message: 'DNF 助手无感续期成功，正在自动重试当前助手步骤...',
             );
             res = await executeActivityStep(
               account: activeAccount,
@@ -246,6 +254,11 @@ Future<RunSummary> runActivitiesBatch({
             authExpired = true;
           }
           if (settings.stopOnAuthExpired) {
+            final skipped = enabledSteps.length - idx - 1;
+            if (skipped > 0) {
+              completedSteps += skipped;
+              onProgress?.call(completedSteps, totalStepsPlanned, activity.name);
+            }
             emit(
               level: RunLogLevel.warn,
               activityName: activity.name,

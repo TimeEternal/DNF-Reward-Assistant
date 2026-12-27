@@ -154,7 +154,7 @@ List<String> _collectRewards(Map<String, dynamic> obj) {
   final rewards = <String>{};
   final visited = <Object>{};
 
-  void walk(dynamic node, int depth) {
+  void walk(Object? node, int depth) {
     if (node == null || depth > 5) return;
     if (node is! Map && node is! List) return;
     if (visited.contains(node)) return;

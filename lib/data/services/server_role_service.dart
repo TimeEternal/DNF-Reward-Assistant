@@ -5,6 +5,7 @@ import '../../domain/models/account_models.dart';
 import 'cookie_jar_store.dart';
 import 'direct_http_client.dart';
 import 'gtk_utils.dart';
+import 'protocol_utils.dart';
 
 const String _dnfServerSelectUtf8Url =
     'https://gameact.qq.com/comm-htdocs/js/game_area/utf8verson/dnf_server_select_utf8.js';
@@ -62,13 +63,13 @@ List<DnfRegionGroup> parseDnfServerSelectJs(String jsText) {
     final decoded = jsonDecode(jsonCandidate);
     if (decoded is! List) return const [];
     final regions = <DnfRegionGroup>[];
-    for (final item in decoded.whereType<Map>()) {
+    for (final item in decoded.whereType<Map<dynamic, dynamic>>()) {
       final groupName = (item['t'] ?? '').toString().trim();
       final groupId = (item['v'] ?? '').toString().trim();
       final sub = item['opt_data_array'];
       final servers = <DnfServerItem>[];
       if (sub is List) {
-        for (final s in sub.whereType<Map>()) {
+        for (final s in sub.whereType<Map<dynamic, dynamic>>()) {
           final name = (s['t'] ?? '').toString().trim();
           final id = (s['v'] ?? '').toString().trim();
           final display = (s['display'] ?? '1').toString().trim();
@@ -259,8 +260,9 @@ DnfRolesQueryResult parseDnfRoleResult(String rawText, String areaId) {
   final segments =
       roleMsg.split('|').where((s) => s.trim().isNotEmpty).toList();
   final roles = <DnfRoleInfo>[];
-  final firstTokens =
-      segments.isNotEmpty ? segments.first.trim().split(RegExp(r'\s+')) : [];
+  final firstTokens = segments.isNotEmpty
+      ? segments.first.trim().split(RegExp(r'\s+'))
+      : const <String>[];
   final startIndex =
       firstTokens.length >= 2 && RegExp(r'^\d{4,}$').hasMatch(firstTokens.first)
           ? 0
@@ -331,24 +333,6 @@ class DnfGameDataService {
     return regions;
   }
 
-  QcAuthCredentials? _getQcCredentials() {
-    final map = cookieJar.getCookiesMapForUrl('https://dnf.qq.com/');
-    final openid = map['openid'];
-    final token = map['access_token'];
-    if (openid != null &&
-        openid.isNotEmpty &&
-        token != null &&
-        token.isNotEmpty) {
-      return QcAuthCredentials(
-        acctype: map['acctype'] ?? 'qc',
-        openid: openid,
-        accessToken: token,
-        appid: map['appid'] ?? kDnfQqConnectAppId,
-      );
-    }
-    return null;
-  }
-
   Future<DnfRolesQueryResult> getRoles(String areaId) async {
     final cleanArea = areaId.trim();
     if (cleanArea.isEmpty) {
@@ -361,7 +345,7 @@ class DnfGameDataService {
     }
 
     final mergedCookies = cookieJar.getCookiesMapForUrl(_tencentAciRoleUrl);
-    final qc = _getQcCredentials();
+    final qc = extractQcCredentials(cookieJar);
     final secret = pickGtkSecret(mergedCookies);
     final cb =
         '${DateTime.now().millisecondsSinceEpoch}${_rand.nextInt(20000)}';

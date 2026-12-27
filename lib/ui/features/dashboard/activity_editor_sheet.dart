@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../../domain/models/activity_models.dart';
+import '../../core/expiry_date_picker.dart';
 import '../../core/theme/app_theme.dart';
 
 const _uuid = Uuid();
@@ -104,36 +105,13 @@ class _ActivityEditorSheetState extends State<ActivityEditorSheet> {
   }
 
   Future<void> _pickExpiryDate() async {
-    final current = (widget.now ?? DateTime.now()).toUtc().add(
-      const Duration(hours: 8),
-    );
-    final firstDate = DateTime(current.year, current.month, current.day);
-    final lastDate = DateTime(2035, 12, 31);
-    var initialDate = firstDate.add(const Duration(days: 7));
-    if (_expiresAt != null) {
-      final parsed = parseActivityExpiryUtc(_expiresAt);
-      if (parsed != null) {
-        final bj = parsed
-            .subtract(const Duration(seconds: 1))
-            .add(const Duration(hours: 8));
-        final candidate = DateTime(bj.year, bj.month, bj.day);
-        if (!candidate.isBefore(firstDate) && !candidate.isAfter(lastDate)) {
-          initialDate = candidate;
-        }
-      }
-    }
-    final picked = await showDatePicker(
-      context: context,
-      initialDate: initialDate,
-      firstDate: firstDate,
-      lastDate: lastDate,
-      helpText: '选择活动截止日期（北京时间当日结束）',
+    final picked = await pickBeijingExpiryDate(
+      context,
+      now: widget.now ?? DateTime.now(),
+      currentExpiresAt: _expiresAt,
     );
     if (picked == null || !mounted) return;
-    final y = picked.year.toString().padLeft(4, '0');
-    final m = picked.month.toString().padLeft(2, '0');
-    final d = picked.day.toString().padLeft(2, '0');
-    setState(() => _expiresAt = '$y-$m-$d');
+    setState(() => _expiresAt = picked);
   }
 
   void _save() {
