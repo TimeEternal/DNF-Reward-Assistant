@@ -37,7 +37,7 @@ flutter build apk --release
 
 ## HarmonyOS NEXT
 
-HarmonyOS 使用上游 CI 的 Flutter OHOS 3.47.9 分支和 JDK 21（已原生支持 `material_ui`）。构建前仍需通过 `python scripts/prepare_ohos_build.py --apply` 切换 OHOS 插件依赖（`flutter_inappwebview` `br_v6.1.5_ohos`、`path_provider_ohos`、`url_launcher_ohos`）并移除 `qq_login_webview_page.dart` 中 Windows WebView2 专用的 `onLaunchingExternalUriScheme` 回调（不再改动 `material_ui` 导入），构建后使用 `--restore` 还原。SDK 与签名配置详见 [CI 工作流](../.github/workflows/build.yml)。
+HarmonyOS 使用上游 CI 的 Flutter OHOS 3.47.9 分支（Dart 3.13.7）和 JDK 21。由于 pub.dev 上的 `material_ui` / `cupertino_ui` 尚未处理 `TargetPlatform.ohos` 枚举值（exhaustive switch 编译报错），且 `openharmony-sig/flutter_inappwebview` 仍停留在 `br_v6.1.5_ohos`，构建前仍需通过 `python scripts/prepare_ohos_build.py --apply` 将 `material_ui` 切回内置 `package:flutter/material.dart`、切换 OHOS 插件依赖（`flutter_inappwebview`、`path_provider_ohos`、`url_launcher_ohos`）并移除 `qq_login_webview_page.dart` 中 Windows WebView2 专用的 `onLaunchingExternalUriScheme` 回调，构建后使用 `--restore` 还原。SDK 与签名配置详见 [CI 工作流](../.github/workflows/build.yml)。
 
 ## 云端本地调试
 

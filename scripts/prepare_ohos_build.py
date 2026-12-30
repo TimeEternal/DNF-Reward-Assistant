@@ -5,12 +5,15 @@ Why this exists:
 - Windows / Android builds on `main` use official Flutter 3.47+/3.50+ with
   `material_ui` and `flutter_inappwebview: ^6.2.0-beta.3` (needed for Windows
   WebView2's `onLaunchingExternalUriScheme` custom-scheme callback).
-- HarmonyOS NEXT / 7 builds use OpenHarmony `flutter_ohos` (3.47.9), which
-  natively supports `material_ui: ^1.1.0`. However, `flutter_inappwebview_ohos`
-  is not on pub.dev and `openharmony-sig/flutter_inappwebview` is still on
-  `br_v6.1.5_ohos`, so this script still switches `flutter_inappwebview`,
-  adds federated `path_provider_ohos` and `url_launcher_ohos`, and strips the
-  Windows-only 6.2.0-beta `onLaunchingExternalUriScheme` callback.
+- HarmonyOS NEXT / 7 builds use OpenHarmony `flutter_ohos` (3.47.9 / Dart 3.13.7),
+  which matches main's SDK constraint, **but**:
+  1. Upstream pub.dev `material_ui` and `cupertino_ui` do not handle
+     `TargetPlatform.ohos` in exhaustive `switch` statements (173 compile errors),
+     so OHOS must strip `material_ui` and use built-in `package:flutter/material.dart`.
+  2. `flutter_inappwebview_ohos` is not on pub.dev and `openharmony-sig/flutter_inappwebview`
+     is still on `br_v6.1.5_ohos`, so this script switches `flutter_inappwebview`,
+     adds federated `path_provider_ohos` and `url_launcher_ohos`, and strips the
+     Windows-only 6.2.0-beta `onLaunchingExternalUriScheme` callback.
 
 Usage:
   python3 scripts/prepare_ohos_build.py --apply
@@ -72,9 +75,10 @@ def apply_ohos(webview_path: str | None = None) -> None:
     else:
         webview_block = OHOS_WEBVIEW_BLOCK
 
-    # 1. Patch pubspec.yaml (keep material_ui for Flutter 3.47.9+, switch OHOS plugins)
+    # 1. Patch pubspec.yaml (strip material_ui — TargetPlatform.ohos incompatibility; switch OHOS plugins)
     pub_backup = _backup_file(PUBSPEC_PATH, backed_up)
     pub_text = pub_backup.read_text(encoding="utf-8")
+    pub_text = re.sub(r"  material_ui:\s*\^[^\r\n]+\r?\n", "", pub_text, count=1)
     pub_text = re.sub(
         r"  flutter_inappwebview:\s*\^[^\r\n]+",
         lambda _: webview_block,
@@ -89,7 +93,20 @@ def apply_ohos(webview_path: str | None = None) -> None:
     )
     PUBSPEC_PATH.write_text(pub_text, encoding="utf-8")
 
-    # 2. Remove 6.2.0-beta Windows-only callback from qq_login_webview_page.dart
+    # 2. Switch material_ui imports to flutter/material.dart (pub.dev material_ui/cupertino_ui lack TargetPlatform.ohos)
+    material_count = 0
+    for dart_file in sorted((ROOT / "lib").rglob("*.dart")):
+        text = dart_file.read_text(encoding="utf-8")
+        if "package:material_ui/material_ui.dart" in text:
+            src_backup = _backup_file(dart_file, backed_up)
+            patched = src_backup.read_text(encoding="utf-8").replace(
+                "package:material_ui/material_ui.dart",
+                "package:flutter/material.dart",
+            )
+            dart_file.write_text(patched, encoding="utf-8")
+            material_count += 1
+
+    # 3. Remove 6.2.0-beta Windows-only callback from qq_login_webview_page.dart
     _backup_file(WEBVIEW_PATH, backed_up)
     wv_text = WEBVIEW_PATH.read_text(encoding="utf-8")
     patched_wv, count = EXTERNAL_SCHEME_RE.subn("\n", wv_text, count=1)
@@ -100,7 +117,10 @@ def apply_ohos(webview_path: str | None = None) -> None:
     WEBVIEW_PATH.write_text(patched_wv, encoding="utf-8")
 
     MANIFEST_PATH.write_text(json.dumps(backed_up, indent=2), encoding="utf-8")
-    print(f"[prepare_ohos_build] Applied OHOS plugin config (webview patch={count}).")
+    print(
+        f"[prepare_ohos_build] Applied OHOS config "
+        f"(material imports={material_count}, webview patch={count})."
+    )
 
 
 def restore_ohos() -> None:
