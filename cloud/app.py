@@ -372,6 +372,10 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
     async def index() -> FileResponse:
         return FileResponse(STATIC_DIR / "index.html")
 
+    @app.get("/strings.js")
+    async def ui_strings() -> FileResponse:
+        return FileResponse(STATIC_DIR / "strings.js", media_type="text/javascript")
+
     @app.get("/api/health")
     async def health() -> dict[str, Any]:
         return {

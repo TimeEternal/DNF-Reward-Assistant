@@ -11,16 +11,18 @@
       --surface-soft: #F7F9FC;
       --primary: #0A59F7;
       --primary-soft: #EBF2FF;
-      --success: #00A870;
+      --success: #06734D;
       --success-soft: #E8F8F2;
-      --warn: #ED7B2F;
+      --warn: #954D09;
       --warn-soft: #FFF3EB;
-      --danger: #E34D59;
+      --danger: #BA3039;
       --danger-soft: #FDECEE;
       --text: #191C22;
       --text-2: #5A6270;
-      --text-3: #8D96A5;
+      --text-3: #647084;
       --border: #E5E8EF;
+      --text-caption: 0.8125rem;
+      --text-control: 0.875rem;
       --radius: 20px;
       --shadow: 0 6px 24px rgba(20, 32, 60, 0.045);
     }
@@ -84,7 +86,7 @@
 
     .brand p {
       margin: 2px 0 0;
-      font-size: 12.5px;
+      font-size: var(--text-caption);
       color: var(--text-2);
     }
 
@@ -101,7 +103,7 @@
       color: var(--text-2);
       padding: 10px 18px;
       border-radius: 999px;
-      font-size: 14px;
+      font-size: var(--text-control);
       font-weight: 600;
       cursor: pointer;
       transition: all .15s;
@@ -117,7 +119,7 @@
       border: none;
       border-radius: 999px;
       padding: 9px 18px;
-      font-size: 13.5px;
+      font-size: var(--text-control);
       font-weight: 600;
       cursor: pointer;
       display: inline-flex;
@@ -148,7 +150,7 @@
     }
 
     .stat-label {
-      font-size: 12px;
+      font-size: var(--text-caption);
       color: var(--text-2);
       margin-bottom: 6px;
     }
@@ -164,7 +166,7 @@
       align-items: center;
       padding: 3px 10px;
       border-radius: 999px;
-      font-size: 12px;
+      font-size: var(--text-caption);
       font-weight: 600;
     }
 
@@ -191,8 +193,30 @@
       display: flex;
       align-items: center;
       gap: 14px;
-      min-width: 240px;
+      min-width: min(100%, 260px);
       flex: 1;
+      overflow-wrap: anywhere;
+    }
+
+    .account-left > div { min-width: 0; }
+    .account-left strong { font-size: 1rem; line-height: 1.5; }
+    .account-left .muted { line-height: 1.7; }
+    .account-left .pill { white-space: normal; max-width: 100%; }
+    .account-actions { display: flex; align-items: flex-start; gap: 8px; }
+    .account-actions .btn { min-height: 44px; }
+    .account-actions summary { list-style: none; cursor: pointer; }
+    .account-actions summary::-webkit-details-marker { display: none; }
+    .account-actions summary::after { content: ' ▾'; }
+    .account-actions details[open] summary::after { content: ' ▴'; }
+    .account-actions details[open] { display: grid; gap: 6px; }
+    .account-actions details[open] .btn { width: 100%; margin-top: 4px; }
+    :focus-visible { outline: 3px solid var(--primary); outline-offset: 3px; }
+    @media (max-width: 600px) {
+      .account-item { padding: 12px; }
+      .account-actions { width: 100%; }
+      .account-actions > * { flex: 1; }
+      .account-left { align-items: flex-start; gap: 8px; }
+      .account-left .avatar { width: 36px; height: 36px; }
     }
 
     .avatar {
@@ -211,7 +235,7 @@
       border: 1px solid var(--border);
       background: var(--surface-soft);
       color: var(--text);
-      font-size: 14px;
+      font-size: var(--text-control);
       font-family: inherit;
       outline: none;
     }
@@ -223,7 +247,7 @@
 
     textarea.code {
       font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-      font-size: 12.5px;
+      font-size: var(--text-caption);
       min-height: 280px;
     }
 
@@ -235,7 +259,7 @@
 
     label.field-label {
       display: block;
-      font-size: 12.5px;
+      font-size: var(--text-caption);
       font-weight: 600;
       color: var(--text-2);
       margin-bottom: 6px;
@@ -254,7 +278,7 @@
       padding: 6px 12px;
       border-radius: 999px;
       font-weight: 600;
-      font-size: 13px;
+      font-size: var(--text-caption);
       display: inline-flex;
       align-items: center;
       gap: 6px;
@@ -271,7 +295,7 @@
 
     .row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
     .hidden { display: none !important; }
-    .muted { color: var(--text-2); font-size: 13px; }
+    .muted { color: var(--text-2); font-size: var(--text-caption); }
     .mono { font-family: ui-monospace, Consolas, monospace; }
 
     .toast {
@@ -282,7 +306,7 @@
       color: #fff;
       padding: 12px 18px;
       border-radius: 14px;
-      font-size: 13.5px;
+      font-size: var(--text-control);
       box-shadow: 0 10px 30px rgba(0, 0, 0, 0.18);
       z-index: 999;
       max-width: 420px;
@@ -361,9 +385,9 @@
         <div id="liveProgressBar" style="width: 0%; height: 100%; background: var(--primary); transition: width 0.25s ease;"></div>
       </div>
       <div id="liveProgressStep" class="muted" style="margin-bottom: 6px;">当前步骤：-</div>
-      <div id="liveProgressStats" class="muted" style="margin-bottom: 8px; font-size: 13px;"></div>
-      <div id="liveProgressRewards" style="margin-bottom: 10px; color: var(--success); font-size: 13px; display: none;"></div>
-      <pre id="liveProgressLogs" class="mono" style="margin: 0; padding: 12px; border-radius: 12px; background: #141821; color: #DCE4F2; font-size: 11.5px; max-height: 220px; overflow-y: auto; white-space: pre-wrap;"></pre>
+      <div id="liveProgressStats" class="muted" style="margin-bottom: 8px; font-size: var(--text-caption);"></div>
+      <div id="liveProgressRewards" style="margin-bottom: 10px; color: var(--success); font-size: var(--text-caption); display: none;"></div>
+      <pre id="liveProgressLogs" class="mono" style="margin: 0; padding: 12px; border-radius: 12px; background: #141821; color: #DCE4F2; font-size: var(--text-caption); max-height: 220px; overflow-y: auto; white-space: pre-wrap;"></pre>
     </div>
 
     <div class="tabs">
@@ -481,6 +505,7 @@
 
   <div id="toast" class="toast hidden"></div>
 
+  <script src="./strings.js"></script>
   <script>
     const KEY_STORAGE = 'dnf_cloud_api_key';
     let apiKey = localStorage.getItem(KEY_STORAGE) || '';
@@ -551,7 +576,7 @@
     function renderAccounts(accounts) {
       const box = $('accountsList');
       if (!accounts.length) {
-        box.innerHTML = '<div class="muted" style="padding: 18px 0;">暂无托管账号。请在 DNF 领奖助手客户端中登录 QQ 后，填入 API Key 点击「同步凭据并启动托管」。</div>';
+        box.innerHTML = `<div class="muted" style="padding: 18px 0;">${accountStrings.empty}</div>`;
         return;
       }
       box.innerHTML = accounts.map((a) => {
@@ -559,10 +584,10 @@
         const auth = a.authStatus || null;
         const avatar = a.avatarUrl || `https://q1.qlogo.cn/g?b=qq&nk=${encodeURIComponent(a.uin)}&s=100`;
         const renderChanPill = (label, state) => {
-          if (state === 'valid') return `<span class="pill pill-success">${label} 在线</span>`;
-          if (state === 'expired') return `<span class="pill pill-danger">${label} 已过期</span>`;
-          if (state === 'unknown') return `<span class="pill pill-warn">${label} 待确认</span>`;
-          return `<span class="pill pill-muted">${label} 未登录</span>`;
+          if (state === 'valid') return `<span class="pill pill-success">${label} ${accountStrings.valid}</span>`;
+          if (state === 'expired') return `<span class="pill pill-danger">${label} ${accountStrings.expired}</span>`;
+          if (state === 'unknown') return `<span class="pill pill-warn">${label} ${accountStrings.unknown}</span>`;
+          return `<span class="pill pill-muted">${label} ${accountStrings.loggedOut}</span>`;
         };
         const webState = auth
           ? auth.webState
@@ -572,14 +597,14 @@
           : (a.hasHelperAuth ? 'unknown' : 'none');
         const priorityCount = a.exchangePriorities ? Object.keys(a.exchangePriorities).length : 0;
         const priorityBadge = priorityCount > 0
-          ? `<span class="pill pill-primary">兑换优先级已同步 (${priorityCount})</span>`
+          ? `<span class="pill pill-primary">${accountStrings.priorities(priorityCount)}</span>`
           : '';
         const runBadge = last
-          ? `<span class="pill pill-muted">上次成功 ${last.successCount} · 奖励 ${(last.rewards || []).length}</span>`
-          : '<span class="pill pill-muted">待首次执行</span>';
-        const checkedHint = auth && auth.checkedAt ? ` · 检测于 ${esc(auth.checkedAt.slice(5, 16).replace('T', ' '))}` : '';
+          ? `<span class="pill pill-muted">${esc(accountStrings.lastRun(last.successCount, (last.rewards || []).length))}</span>`
+          : `<span class="pill pill-muted">${accountStrings.firstRun}</span>`;
+        const checkedHint = auth && auth.checkedAt ? ` · ${esc(accountStrings.checked(auth.checkedAt.slice(5, 16).replace('T', ' ')))}` : '';
         const rewardsText = last && (last.rewards || []).length
-          ? `<div class="muted" style="margin-top:4px;">最近奖励：${esc(last.rewards.slice(0, 6).join('、'))}${last.rewards.length > 6 ? ' 等' : ''}</div>`
+          ? `<div class="muted" style="margin-top:4px;">${esc(accountStrings.rewards(last.rewards.slice(0, 6).join('、'), last.rewards.length > 6))}</div>`
           : '';
         return `
           <div class="account-item">
@@ -589,28 +614,32 @@
                 <div class="row" style="gap: 8px;">
                   <strong>${esc(a.label || a.uin)}</strong>
                   <span class="pill pill-muted mono">${esc(a.uin)}</span>
-                  ${renderChanPill('官网/心悦', webState)}
-                  ${renderChanPill('DNF助手', helperState)}
-                  ${a.hasIyuuToken ? `<span class="pill pill-primary">微信推送 (${esc(a.iyuuTokenMasked)})</span>` : '<span class="pill pill-muted">未开启推送</span>'}
+                  <span class="pill ${a.enabled ? 'pill-success' : 'pill-muted'}">${a.enabled ? accountStrings.enabled : accountStrings.paused}</span>
+                  ${renderChanPill(accountStrings.web, webState)}
+                  ${renderChanPill(accountStrings.helper, helperState)}
+                  ${a.hasIyuuToken ? `<span class="pill pill-primary">${esc(accountStrings.push(a.iyuuTokenMasked))}</span>` : `<span class="pill pill-muted">${accountStrings.noPush}</span>`}
                   ${priorityBadge}
                   ${runBadge}
                 </div>
                 <div class="muted" style="margin-top: 4px;">
-                  ${esc([a.areaName, a.roleName].filter(Boolean).join(' · ') || '未绑定默认角色')}
-                  · Cookie ${a.cookieCount} 条 · 同步于 ${esc(a.updatedAt || '-')}${checkedHint}
+                  ${esc([a.areaName, a.roleName].filter(Boolean).join(' · ') || accountStrings.noRole)}
+                  · ${esc(accountStrings.sync(a.cookieCount, a.updatedAt || '-'))}${checkedHint}
                 </div>
                 ${rewardsText}
               </div>
             </div>
-            <div class="row">
-              <button class="btn btn-outline" onclick="checkAccountAuth('${esc(a.uin)}')">检测登录态</button>
-              <button class="btn btn-outline" onclick="editAccountIyuu('${esc(a.uin)}')">推送Token</button>
-              ${a.hasIyuuToken ? `<button class="btn btn-outline" onclick="testAccountIyuu('${esc(a.uin)}')">测试推送</button>` : ''}
-              <button class="btn btn-outline" onclick="toggleAccount('${esc(a.uin)}', ${!a.enabled})">
-                ${a.enabled ? '已启用' : '已暂停'}
-              </button>
-              <button class="btn btn-tonal" onclick="runSingle('${esc(a.uin)}')">单号执行</button>
-              <button class="btn btn-danger" onclick="deleteAccount('${esc(a.uin)}')">删除</button>
+            <div class="account-actions">
+              <button class="btn btn-tonal" onclick="runSingle('${esc(a.uin)}')">${accountStrings.run}</button>
+              <details>
+                <summary class="btn btn-outline">${accountStrings.more}</summary>
+                <button class="btn btn-outline" onclick="checkAccountAuth('${esc(a.uin)}')">${accountStrings.check}</button>
+                <button class="btn btn-outline" onclick="editAccountIyuu('${esc(a.uin)}')">${accountStrings.configure}</button>
+                ${a.hasIyuuToken ? `<button class="btn btn-outline" onclick="testAccountIyuu('${esc(a.uin)}')">${accountStrings.test}</button>` : ''}
+                <button class="btn btn-outline" onclick="toggleAccount('${esc(a.uin)}', ${!a.enabled})">
+                  ${a.enabled ? accountStrings.pause : accountStrings.enable}
+                </button>
+                <button class="btn btn-danger" onclick="deleteAccount('${esc(a.uin)}')">${accountStrings.remove}</button>
+              </details>
             </div>
           </div>
         `;
@@ -644,9 +673,9 @@
                 <strong>${esc(a.label || a.uin)} (${esc(a.uin)})</strong>
                 <span class="muted">成功 ${a.successCount} · 已领 ${a.alreadyClaimedCount} · 未达标 ${a.notQualifiedCount} · 失败 ${a.errorCount}</span>
               </div>
-              ${(a.rewards || []).length ? `<div style="margin-top:4px; color: var(--success); font-size:13px;">获得奖励（${a.rewards.length}项）：${esc(a.rewards.join('、'))}</div>` : ''}
-              ${successItems.length ? `<div style="margin-top:4px; color: var(--text-2); font-size:12.5px;">成功明细：${esc(successItems.join('；'))}</div>` : ''}
-              ${logsText ? `<details style="margin-top:6px;"><summary class="muted" style="cursor:pointer;">查看步骤日志 (${a.logs.length} 条)</summary><pre class="mono" style="font-size:11.5px; white-space:pre-wrap; margin:8px 0 0;">${esc(logsText)}</pre></details>` : ''}
+              ${(a.rewards || []).length ? `<div style="margin-top:4px; color: var(--success); font-size: var(--text-caption);">获得奖励（${a.rewards.length}项）：${esc(a.rewards.join('、'))}</div>` : ''}
+              ${successItems.length ? `<div style="margin-top:4px; color: var(--text-2); font-size: var(--text-caption);">成功明细：${esc(successItems.join('；'))}</div>` : ''}
+              ${logsText ? `<details style="margin-top:6px;"><summary class="muted" style="cursor:pointer;">查看步骤日志 (${a.logs.length} 条)</summary><pre class="mono" style="font-size: var(--text-caption); white-space:pre-wrap; margin:8px 0 0;">${esc(logsText)}</pre></details>` : ''}
             </div>
           `;
         }).join('');
@@ -706,11 +735,11 @@
             <div style="width: 100%; height: 6px; border-radius: 999px; background: #E5ECF8; overflow: hidden; margin: 8px 0;">
               <div style="width: ${pct}%; height: 100%; background: var(--primary); transition: width 0.25s ease;"></div>
             </div>
-            <div class="muted" style="font-size: 12.5px;">当前步骤：${esc(act)} → ${esc(step)}</div>
-            ${rewards.length ? `<div style="margin-top:4px; color: var(--success); font-size:13px;">已获得奖励（${rewards.length}项）：${esc(rewards.join('、'))}</div>` : ''}
+            <div class="muted" style="font-size: var(--text-caption);">当前步骤：${esc(act)} → ${esc(step)}</div>
+            ${rewards.length ? `<div style="margin-top:4px; color: var(--success); font-size: var(--text-caption);">已获得奖励（${rewards.length}项）：${esc(rewards.join('、'))}</div>` : ''}
             <details open style="margin-top:6px;">
               <summary class="muted" style="cursor:pointer;">实时步骤日志 (最近 ${lines.length} 条)</summary>
-              <pre class="mono" style="font-size:11.5px; white-space:pre-wrap; margin:8px 0 0; max-height: 220px; overflow-y: auto;">${esc(lines.length ? lines.join('\n') : '正在初始化请求通道...')}</pre>
+              <pre class="mono" style="font-size: var(--text-caption); white-space:pre-wrap; margin:8px 0 0; max-height: 220px; overflow-y: auto;">${esc(lines.length ? lines.join('\n') : '正在初始化请求通道...')}</pre>
             </details>
           </div>
         </div>

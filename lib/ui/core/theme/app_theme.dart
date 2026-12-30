@@ -57,16 +57,16 @@ class AppColors extends ThemeExtension<AppColors> {
     cardShadow: Color(0x0B1E2E4A),
     textPrimary: Color(0xFF151E2E),
     textSecondary: Color(0xFF526075),
-    textMuted: Color(0xFF7B889B),
-    accent: Color(0xFF1668FF),
+    textMuted: Color(0xFF606D80),
+    accent: Color(0xFF115ADC),
     accentSoft: Color(0x161668FF),
-    success: Color(0xFF0FA968),
+    success: Color(0xFF087A4B),
     successSoft: Color(0x160FA968),
-    info: Color(0xFF0891B2),
+    info: Color(0xFF076C85),
     infoSoft: Color(0x160891B2),
-    warn: Color(0xFFE08214),
+    warn: Color(0xFF954D09),
     warnSoft: Color(0x18E08214),
-    danger: Color(0xFFE5484D),
+    danger: Color(0xFFBA3039),
     dangerSoft: Color(0x16E5484D),
   );
 
@@ -80,7 +80,7 @@ class AppColors extends ThemeExtension<AppColors> {
     cardShadow: Color(0x32000000),
     textPrimary: Color(0xFFEEF3FA),
     textSecondary: Color(0xFF9BA7B8),
-    textMuted: Color(0xFF788496),
+    textMuted: Color(0xFF9CA9BD),
     accent: Color(0xFF4D8EFF),
     accentSoft: Color(0x264D8EFF),
     success: Color(0xFF22C58B),
@@ -89,7 +89,7 @@ class AppColors extends ThemeExtension<AppColors> {
     infoSoft: Color(0x2238BDF8),
     warn: Color(0xFFF59E0B),
     warnSoft: Color(0x22F59E0B),
-    danger: Color(0xFFF43F5E),
+    danger: Color(0xFFFF8295),
     dangerSoft: Color(0x22F43F5E),
   );
 
@@ -168,6 +168,21 @@ class AppColors extends ThemeExtension<AppColors> {
 extension AppColorsContext on BuildContext {
   AppColors get colors =>
       Theme.of(this).extension<AppColors>() ?? AppColors.light;
+}
+
+/// 首页卡片的排版和网格高度共用同一组字号、行高。
+abstract final class ActivityTypography {
+  static const titleSize = 16.0;
+  static const titleHeight = 1.4;
+  static const titleLines = 2;
+  static const statusSize = 14.0;
+  static const statusHeight = 1.4;
+  static const badgeSize = 13.0;
+  static const filterSize = 14.0;
+
+  static double textHeight(TextScaler scaler) =>
+      scaler.scale(titleSize) * titleHeight * titleLines +
+      scaler.scale(statusSize) * statusHeight;
 }
 
 class AppTheme {

@@ -12,6 +12,7 @@ import 'activity_editor_sheet.dart';
 import 'activity_tile.dart';
 import 'dashboard_header.dart';
 import 'report_sheet.dart';
+import '../../core/dashboard_strings.dart';
 
 class DashboardPage extends StatefulWidget {
   const DashboardPage({
@@ -66,12 +67,12 @@ class _DashboardPageState extends State<DashboardPage> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (_) => AlertDialog(
-        title: const Text('删除活动'),
-        content: Text('确定删除「${activity.name}」吗？此操作不可撤销。'),
+        title: const Text(DashboardStrings.deleteActivity),
+        content: Text(DashboardStrings.confirmDelete(activity.name)),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('取消'),
+            child: const Text(DashboardStrings.cancel),
           ),
           FilledButton(
             style: FilledButton.styleFrom(
@@ -79,7 +80,7 @@ class _DashboardPageState extends State<DashboardPage> {
               foregroundColor: Colors.white,
             ),
             onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('删除'),
+            child: const Text(DashboardStrings.delete),
           ),
         ],
       ),
@@ -116,7 +117,7 @@ class _DashboardPageState extends State<DashboardPage> {
               ),
               const SizedBox(height: 16),
               Text(
-                '添加新活动',
+                DashboardStrings.addActivity,
                 style: TextStyle(
                   fontSize: 16,
                   fontWeight: FontWeight.w700,
@@ -128,8 +129,8 @@ class _DashboardPageState extends State<DashboardPage> {
                 icon: Icons.radar_rounded,
                 iconBg: c.accentSoft,
                 iconColor: c.accent,
-                title: '打开内置浏览器采集活动',
-                subtitle: '自动抓取 DNF 官网 / 心悦 / 嘉年华接口生成步骤',
+                title: DashboardStrings.openCollector,
+                subtitle: DashboardStrings.collectorDescription,
                 onTap: () {
                   Navigator.of(ctx).pop();
                   widget.onGoToSniffer();
@@ -140,8 +141,8 @@ class _DashboardPageState extends State<DashboardPage> {
                 icon: Icons.edit_note_rounded,
                 iconBg: c.successSoft,
                 iconColor: c.success,
-                title: '手动新建自定义活动',
-                subtitle: '自定义 AMS / IDE / 心悦 / 编年执行步骤',
+                title: DashboardStrings.createActivity,
+                subtitle: DashboardStrings.editorDescription,
                 onTap: () {
                   Navigator.of(ctx).pop();
                   _openEditor();
@@ -157,7 +158,7 @@ class _DashboardPageState extends State<DashboardPage> {
   void _openReportSheet() {
     showAdaptiveSideSheet<void>(
       context,
-      barrierLabel: '今日战报',
+      barrierLabel: DashboardStrings.report,
       desktopWidth: 420,
       mobileInitialSize: 0.78,
       mobileMinSize: 0.48,
@@ -219,7 +220,7 @@ class _DashboardPageState extends State<DashboardPage> {
     if (ctrl.isRunning && ctrl.currentActivityName == activity.name) {
       return const TileRunState(
         kind: TileStatusKind.running,
-        subtitle: '正在领取中...',
+        subtitle: DashboardStrings.claiming,
       );
     }
 
@@ -246,32 +247,31 @@ class _DashboardPageState extends State<DashboardPage> {
         if (authExp) {
           return const TileRunState(
             kind: TileStatusKind.warn,
-            subtitle: '登录态失效 · 需刷新',
+            subtitle: DashboardStrings.authExpired,
           );
         }
         if (rewards.isNotEmpty) {
           return TileRunState(
             kind: TileStatusKind.done,
-            subtitle:
-                '已获 ${rewards.first}${rewards.length > 1 ? ' 等${rewards.length}项' : ''}',
+            subtitle: DashboardStrings.rewards(rewards.first, rewards.length),
           );
         }
         if (successCount > 0) {
           return TileRunState(
             kind: TileStatusKind.done,
-            subtitle: '已完成 · 成功 $successCount 步',
+            subtitle: DashboardStrings.completed(successCount),
           );
         }
         if (claimedCount > 0 && errCount == 0) {
           return const TileRunState(
             kind: TileStatusKind.claimed,
-            subtitle: '今日已领完',
+            subtitle: DashboardStrings.claimed,
           );
         }
         if (errCount > 0) {
           return TileRunState(
             kind: TileStatusKind.warn,
-            subtitle: '$errCount 步执行异常',
+            subtitle: DashboardStrings.errors(errCount),
           );
         }
       }
@@ -280,7 +280,7 @@ class _DashboardPageState extends State<DashboardPage> {
     if (!activity.enabled) {
       return const TileRunState(
         kind: TileStatusKind.disabled,
-        subtitle: '已停用 · 点圆钮开启',
+        subtitle: DashboardStrings.disabled,
       );
     }
 
@@ -289,10 +289,10 @@ class _DashboardPageState extends State<DashboardPage> {
     return TileRunState(
       kind: TileStatusKind.idle,
       subtitle: isChronicle
-          ? '编年 4.0 全自动'
+          ? DashboardStrings.chronicle
           : (isHelperAct
-                ? '助手任务 · 抽奖兑换'
-                : '${activity.enabledStepCount} 个步骤 · 待执行'),
+                ? DashboardStrings.helperTask
+                : DashboardStrings.pending(activity.enabledStepCount)),
     );
   }
 
@@ -324,7 +324,9 @@ class _DashboardPageState extends State<DashboardPage> {
         final account = ctrl.currentAccount;
         final areaLabel = account.roleDescription.isNotEmpty
             ? account.roleDescription
-            : (loggedIn ? '待选角色' : '未绑定角色');
+            : (loggedIn
+                  ? DashboardStrings.selectRole
+                  : DashboardStrings.noRole);
         final rewardCount = ctrl.latestSummary?.rewards.length ?? 0;
 
         return LayoutBuilder(
@@ -332,8 +334,23 @@ class _DashboardPageState extends State<DashboardPage> {
             final width = constraints.maxWidth;
             final isCompact = width < 600;
             final padH = isCompact ? 16.0 : 28.0;
-            final crossAxisCount = width >= 1120 ? 4 : (width >= 660 ? 3 : 2);
-            final tileHeight = isCompact ? 124.0 : 126.0;
+            final scaler = MediaQuery.textScalerOf(context);
+            final titleSize = scaler.scale(ActivityTypography.titleSize);
+            final extraSize = (titleSize - ActivityTypography.titleSize).clamp(
+              0,
+              30,
+            );
+            final minWidth = 150 + extraSize * 9;
+            final maxColumns = width >= 1120 ? 4 : (width >= 660 ? 3 : 2);
+            final gap = isCompact ? 11.0 : 14.0;
+            final gridWidth = (width - padH * 2).clamp(0.0, 1180.0);
+            final crossAxisCount = ((gridWidth + gap) / (minWidth + gap))
+                .floor()
+                .clamp(1, maxColumns);
+            final tileHeight =
+                (isCompact ? 92.0 : 98.0) +
+                ActivityTypography.textHeight(scaler);
+            final report = ctrl.latestSummary;
 
             return Stack(
               children: [
@@ -378,25 +395,34 @@ class _DashboardPageState extends State<DashboardPage> {
                                 Row(
                                   children: [
                                     Text(
-                                      '快捷场景',
+                                      DashboardStrings.scenarios,
                                       style: TextStyle(
                                         fontSize: 13,
                                         fontWeight: FontWeight.w500,
                                         color: c.textSecondary,
                                       ),
                                     ),
-                                    const Spacer(),
-                                    Text(
-                                      ctrl.isRunning
-                                          ? '正在执行 ${ctrl.currentActivityName}'
-                                          : (ctrl.runningAccountName == null
-                                                ? ''
-                                                : '${ctrl.runningAccountName} 正在领取'),
-                                      style: TextStyle(
-                                        fontSize: 13,
-                                        color: ctrl.isRunning
-                                            ? c.accent
-                                            : c.textMuted,
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        ctrl.isRunning
+                                            ? DashboardStrings.running(
+                                                ctrl.currentActivityName,
+                                              )
+                                            : (ctrl.runningAccountName == null
+                                                  ? ''
+                                                  : DashboardStrings.accountRunning(
+                                                      ctrl.runningAccountName,
+                                                    )),
+                                        textAlign: TextAlign.end,
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 13,
+                                          color: ctrl.isRunning
+                                              ? c.accent
+                                              : c.textMuted,
+                                        ),
                                       ),
                                     ),
                                   ],
@@ -413,7 +439,32 @@ class _DashboardPageState extends State<DashboardPage> {
                                   onStop: ctrl.stopRun,
                                   onDualLogin: _openDualLogin,
                                 ),
-                                SizedBox(height: isCompact ? 20 : 26),
+                                if (report != null && !ctrl.isRunning)
+                                  TextButton.icon(
+                                    onPressed: _openReportSheet,
+                                    style: TextButton.styleFrom(
+                                      alignment: Alignment.centerLeft,
+                                      foregroundColor:
+                                          report.authExpired ||
+                                              report.errorCount > 0
+                                          ? c.warn
+                                          : c.textSecondary,
+                                      minimumSize: const Size(48, 48),
+                                    ),
+                                    icon: const Icon(
+                                      Icons.receipt_long_outlined,
+                                      size: 18,
+                                    ),
+                                    label: Text(
+                                      DashboardStrings.lastRun(
+                                        report.successCount,
+                                        report.errorCount,
+                                        report.authExpired,
+                                      ),
+                                    ),
+                                  )
+                                else
+                                  SizedBox(height: isCompact ? 20 : 26),
                                 Row(
                                   children: [
                                     Expanded(
@@ -424,7 +475,7 @@ class _DashboardPageState extends State<DashboardPage> {
                                             final selected =
                                                 cat == _selectedCategory;
                                             final label = cat == '全部'
-                                                ? '全部活动'
+                                                ? DashboardStrings.allActivities
                                                 : cat;
                                             return Padding(
                                               padding: const EdgeInsets.only(
@@ -446,7 +497,7 @@ class _DashboardPageState extends State<DashboardPage> {
                                     ),
                                     if (!isCompact)
                                       Text(
-                                        '点卡片看详情 · 点圆钮单跑',
+                                        DashboardStrings.tileHint,
                                         style: TextStyle(
                                           fontSize: 13,
                                           color: c.textMuted,
@@ -488,7 +539,7 @@ class _DashboardPageState extends State<DashboardPage> {
                                     ),
                                     const SizedBox(height: 12),
                                     Text(
-                                      '当前分类下暂无活动',
+                                      DashboardStrings.emptyCategory,
                                       style: TextStyle(
                                         fontSize: 15,
                                         fontWeight: FontWeight.w600,
@@ -497,7 +548,7 @@ class _DashboardPageState extends State<DashboardPage> {
                                     ),
                                     const SizedBox(height: 6),
                                     Text(
-                                      '可以使用内置采集器抓取新官网活动，或手动创建步骤',
+                                      DashboardStrings.emptyHint,
                                       textAlign: TextAlign.center,
                                       style: TextStyle(
                                         fontSize: 12.5,
@@ -511,7 +562,9 @@ class _DashboardPageState extends State<DashboardPage> {
                                         Icons.add_rounded,
                                         size: 18,
                                       ),
-                                      label: const Text('去采集新活动'),
+                                      label: const Text(
+                                        DashboardStrings.collect,
+                                      ),
                                     ),
                                   ],
                                 ),
@@ -539,8 +592,8 @@ class _DashboardPageState extends State<DashboardPage> {
                                 gridDelegate:
                                     SliverGridDelegateWithFixedCrossAxisCount(
                                       crossAxisCount: crossAxisCount,
-                                      mainAxisSpacing: isCompact ? 11 : 14,
-                                      crossAxisSpacing: isCompact ? 11 : 14,
+                                      mainAxisSpacing: gap,
+                                      crossAxisSpacing: gap,
                                       mainAxisExtent: tileHeight,
                                     ),
                                 itemBuilder: (_, idx) {

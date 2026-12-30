@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../domain/models/activity_models.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/dashboard_strings.dart';
 
 enum TileStatusKind { idle, running, done, claimed, warn, disabled }
 
@@ -13,8 +14,7 @@ class TileRunState {
 
 IconData channelIconFor(ActivityConfig a) {
   final isChronicle =
-      a.steps.any((s) => s.kind == StepKind.chronicle) ||
-      a.name.contains('编年');
+      a.steps.any((s) => s.kind == StepKind.chronicle) || a.name.contains('编年');
   if (isChronicle) return Icons.auto_stories_rounded;
   if (a.steps.any((s) => s.kind == StepKind.helperAct) ||
       a.name.contains('鉴宝')) {
@@ -144,25 +144,38 @@ class _CategoryFilterPillState extends State<CategoryFilterPill> {
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
-      child: GestureDetector(
-        onTap: widget.onTap,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 150),
-          curve: Curves.easeOut,
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-          decoration: BoxDecoration(
-            color: bgColor,
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(color: borderColor, width: 1),
-          ),
-          child: Text(
-            widget.label,
-            style: TextStyle(
-              fontSize: 13,
-              fontWeight: selected ? FontWeight.w500 : FontWeight.w400,
-              color: textColor,
-              height: 1.25,
-              fontFeatures: const [FontFeature.tabularFigures()],
+      child: Semantics(
+        button: true,
+        selected: selected,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(999),
+          onTap: widget.onTap,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 48, minWidth: 48),
+            child: Center(
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 150),
+                curve: Curves.easeOut,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 7,
+                ),
+                decoration: BoxDecoration(
+                  color: bgColor,
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(color: borderColor, width: 1),
+                ),
+                child: Text(
+                  widget.label,
+                  style: TextStyle(
+                    fontSize: ActivityTypography.filterSize,
+                    fontWeight: selected ? FontWeight.w500 : FontWeight.w400,
+                    color: textColor,
+                    height: 1.25,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ),
             ),
           ),
         ),
@@ -276,7 +289,7 @@ class _ActivityTileState extends State<ActivityTile> {
         padding: EdgeInsets.zero,
         onTap: widget.onTapCard,
         child: Opacity(
-          opacity: disabled ? 0.56 : 1.0,
+          opacity: disabled ? 0.82 : 1.0,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -290,72 +303,88 @@ class _ActivityTileState extends State<ActivityTile> {
                       Row(
                         crossAxisAlignment: CrossAxisAlignment.center,
                         children: [
-                          Container(
-                            width: 38,
-                            height: 38,
-                            decoration: BoxDecoration(
-                              color: iconBg,
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            alignment: Alignment.center,
-                            child: Icon(iconData, size: 19, color: iconFg),
-                          ),
-                          if (parsed.badge != null && !isCompact) ...[
-                            const SizedBox(width: 8),
+                          if (!isCompact || parsed.badge == null)
                             Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 9,
-                                vertical: 3,
-                              ),
+                              width: 38,
+                              height: 38,
                               decoration: BoxDecoration(
-                                color: parsed.isUrgent
-                                    ? c.dangerSoft
-                                    : (parsed.isExpiring
-                                          ? c.warnSoft
-                                          : (isChronicleBadge
-                                                ? c.accentSoft
-                                                : c.surfaceElevated)),
-                                borderRadius: BorderRadius.circular(999),
+                                color: iconBg,
+                                borderRadius: BorderRadius.circular(12),
                               ),
-                              child: Text(
-                                parsed.badge!,
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w500,
-                                  color: parsed.isUrgent
-                                      ? c.danger
-                                      : (parsed.isExpiring
-                                            ? c.warn
-                                            : (isChronicleBadge
-                                                  ? c.accent
-                                                  : c.textSecondary)),
-                                  height: 1.25,
-                                  fontFeatures: const [
-                                    FontFeature.tabularFigures(),
-                                  ],
+                              alignment: Alignment.center,
+                              child: Icon(iconData, size: 19, color: iconFg),
+                            ),
+                          if (parsed.badge != null) ...[
+                            if (!isCompact) const SizedBox(width: 8),
+                            Expanded(
+                              child: Align(
+                                alignment: Alignment.centerLeft,
+                                child: Tooltip(
+                                  message: parsed.badge!,
+                                  child: Container(
+                                    padding: EdgeInsets.symmetric(
+                                      horizontal: isCompact ? 5 : 9,
+                                      vertical: 3,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: parsed.isUrgent
+                                          ? c.dangerSoft
+                                          : (parsed.isExpiring
+                                                ? c.warnSoft
+                                                : (isChronicleBadge
+                                                      ? c.accentSoft
+                                                      : c.surfaceElevated)),
+                                      borderRadius: BorderRadius.circular(999),
+                                    ),
+                                    child: Text(
+                                      parsed.badge!,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: ActivityTypography.badgeSize,
+                                        fontWeight: FontWeight.w500,
+                                        color: parsed.isUrgent
+                                            ? c.danger
+                                            : (parsed.isExpiring
+                                                  ? c.warn
+                                                  : (isChronicleBadge
+                                                        ? c.accent
+                                                        : c.textSecondary)),
+                                        height: 1.25,
+                                        fontFeatures: const [
+                                          FontFeature.tabularFigures(),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
                                 ),
                               ),
                             ),
-                          ],
-                          const Spacer(),
-                          AnimatedContainer(
-                            duration: const Duration(milliseconds: 160),
-                            width: 34,
-                            height: 34,
-                            decoration: BoxDecoration(
-                              color: btnBg,
-                              shape: BoxShape.circle,
+                          ] else
+                            const Spacer(),
+                          IconButton(
+                            tooltip: widget.anyRunning
+                                ? DashboardStrings.busy
+                                : (disabled
+                                      ? DashboardStrings.enable(parsed.title)
+                                      : DashboardStrings.run(parsed.title)),
+                            constraints: const BoxConstraints.tightFor(
+                              width: 48,
+                              height: 48,
                             ),
-                            child: Material(
-                              color: Colors.transparent,
-                              shape: const CircleBorder(),
-                              child: InkWell(
-                                customBorder: const CircleBorder(),
-                                onTap: widget.anyRunning
-                                    ? null
-                                    : widget.onTapAction,
-                                child: Center(child: btnChild),
+                            padding: EdgeInsets.zero,
+                            onPressed: widget.anyRunning
+                                ? null
+                                : widget.onTapAction,
+                            icon: AnimatedContainer(
+                              duration: const Duration(milliseconds: 160),
+                              width: 34,
+                              height: 34,
+                              decoration: BoxDecoration(
+                                color: btnBg,
+                                shape: BoxShape.circle,
                               ),
+                              child: Center(child: btnChild),
                             ),
                           ),
                         ],
@@ -365,13 +394,13 @@ class _ActivityTileState extends State<ActivityTile> {
                         children: [
                           Text(
                             parsed.title,
-                            maxLines: 1,
+                            maxLines: ActivityTypography.titleLines,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w500,
+                              fontSize: ActivityTypography.titleSize,
+                              fontWeight: FontWeight.w600,
                               color: c.textPrimary,
-                              height: 1.38,
+                              height: ActivityTypography.titleHeight,
                             ),
                           ),
                           const SizedBox(height: 3),
@@ -390,16 +419,14 @@ class _ActivityTileState extends State<ActivityTile> {
                               const SizedBox(width: 6),
                               Expanded(
                                 child: Text(
-                                  (isCompact && parsed.badge != null)
-                                      ? '${parsed.badge!} · ${tileState.subtitle}'
-                                      : tileState.subtitle,
+                                  tileState.subtitle,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
-                                    fontSize: 13,
+                                    fontSize: ActivityTypography.statusSize,
                                     fontWeight: FontWeight.w400,
                                     color: subColor,
-                                    height: 1.35,
+                                    height: ActivityTypography.statusHeight,
                                     fontFeatures: const [
                                       FontFeature.tabularFigures(),
                                     ],
