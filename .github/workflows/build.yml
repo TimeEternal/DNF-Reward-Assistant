@@ -176,10 +176,23 @@ jobs:
           distribution: temurin
           java-version: '21'
 
+      - name: Free disk space for HarmonyOS Command Line Tools
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
       - name: Setup HarmonyOS Command Line Tools
         uses: ErBWs/setup-ohos@v2
         with:
           cache: true
+
+      - name: Configure Git HTTP resilience for GitCode
+        run: |
+          git config --global http.version HTTP/1.1
+          git config --global http.postBuffer 524288000
+          git config --global http.lowSpeedLimit 0
+          git config --global http.lowSpeedTime 999999
 
       - name: Cache OpenHarmony Flutter SDK
         id: cache-flutter-ohos
@@ -191,9 +204,46 @@ jobs:
       - name: Install OpenHarmony Flutter SDK (oh-3.44.9-release)
         if: steps.cache-flutter-ohos.outputs.cache-hit != 'true'
         run: |
-          git clone --depth 1 --branch oh-3.44.9-release https://gitcode.com/CPF-Flutter/flutter_flutter.git ~/flutter_ohos
+          for attempt in 1 2 3 4; do
+            echo "Cloning flutter_ohos (attempt $attempt/4)..."
+            rm -rf ~/flutter_ohos
+            if git clone --depth 1 --branch oh-3.44.9-release https://gitcode.com/CPF-Flutter/flutter_flutter.git ~/flutter_ohos; then
+              break
+            fi
+            if [ "$attempt" -eq 4 ]; then
+              echo "ERROR: Failed to clone flutter_ohos after 4 attempts."
+              exit 1
+            fi
+            sleep $((attempt * 5))
+          done
           git -C ~/flutter_ohos tag -f 3.44.9 HEAD
           ~/flutter_ohos/bin/flutter --version
+
+      - name: Cache OHOS flutter_inappwebview plugin
+        id: cache-ohos-webview
+        uses: actions/cache@v4
+        with:
+          path: ~/flutter_inappwebview_ohos
+          key: flutter-inappwebview-ohos-br_v6.1.5_ohos-v1
+
+      - name: Clone OHOS flutter_inappwebview (br_v6.1.5_ohos)
+        if: steps.cache-ohos-webview.outputs.cache-hit != 'true'
+        run: |
+          for attempt in 1 2 3 4; do
+            echo "Cloning flutter_inappwebview_ohos (attempt $attempt/4)..."
+            rm -rf ~/flutter_inappwebview_ohos
+            if git clone --depth 1 --single-branch --branch br_v6.1.5_ohos \
+              https://gitcode.com/openharmony-sig/flutter_inappwebview.git \
+              ~/flutter_inappwebview_ohos; then
+              break
+            fi
+            if [ "$attempt" -eq 4 ]; then
+              echo "ERROR: Failed to clone flutter_inappwebview_ohos after 4 attempts."
+              exit 1
+            fi
+            sleep $((attempt * 5))
+          done
+          test -f ~/flutter_inappwebview_ohos/flutter_inappwebview/pubspec.yaml
 
       - name: Configure OHOS toolchain environment
         run: |
@@ -210,7 +260,7 @@ jobs:
         env:
           OHOS_SIGNING_BUNDLE_B64: ${{ secrets.OHOS_SIGNING_BUNDLE_B64 }}
         run: |
-          python3 scripts/prepare_ohos_build.py --apply
+          python3 scripts/prepare_ohos_build.py --apply --webview-path "$HOME/flutter_inappwebview_ohos/flutter_inappwebview"
           python3 scripts/ci_setup_ohos_signing.py
 
       - name: Build HarmonyOS Release APP & HAP
@@ -218,7 +268,17 @@ jobs:
           HAS_OHOS_SIGNING: ${{ secrets.OHOS_SIGNING_BUNDLE_B64 != '' }}
         run: |
           flutter doctor -v || true
-          flutter pub get
+          for attempt in 1 2 3; do
+            echo "Running flutter pub get (attempt $attempt/3)..."
+            if flutter pub get; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "ERROR: flutter pub get failed after 3 attempts."
+              exit 1
+            fi
+            sleep 5
+          done
           mkdir -p dist
           if [ "$HAS_OHOS_SIGNING" = "true" ]; then
             flutter build app --release

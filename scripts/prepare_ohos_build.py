@@ -57,11 +57,17 @@ def _backup_file(path: Path, backed_up: list[str]) -> Path:
     return dest
 
 
-def apply_ohos() -> None:
+def apply_ohos(webview_path: str | None = None) -> None:
     BACKUP_DIR.mkdir(parents=True, exist_ok=True)
     backed_up: list[str] = []
     if MANIFEST_PATH.exists():
         backed_up = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+
+    if webview_path:
+        resolved_wv = Path(webview_path).resolve().as_posix()
+        webview_block = f"  flutter_inappwebview:\n    path: {resolved_wv}"
+    else:
+        webview_block = OHOS_WEBVIEW_BLOCK
 
     # 1. Patch pubspec.yaml (remove Flutter 3.50-only material_ui, add OHOS plugins)
     pub_backup = _backup_file(PUBSPEC_PATH, backed_up)
@@ -69,7 +75,7 @@ def apply_ohos() -> None:
     pub_text = re.sub(r"  material_ui:\s*\^[^\r\n]+\r?\n", "", pub_text, count=1)
     pub_text = re.sub(
         r"  flutter_inappwebview:\s*\^[^\r\n]+",
-        OHOS_WEBVIEW_BLOCK,
+        lambda _: webview_block,
         pub_text,
         count=1,
     )
@@ -128,9 +134,14 @@ def main() -> int:
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--apply", action="store_true")
     group.add_argument("--restore", action="store_true")
+    parser.add_argument(
+        "--webview-path",
+        default=None,
+        help="Use a local checkout of flutter_inappwebview instead of git dependency.",
+    )
     args = parser.parse_args()
     if args.apply:
-        apply_ohos()
+        apply_ohos(webview_path=args.webview_path)
     else:
         restore_ohos()
     return 0
