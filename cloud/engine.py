@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import ctypes
+import gzip
 import hashlib
 import hmac
 import json
@@ -47,6 +48,116 @@ K_CHRONICLE_VERSION_NAME = "4.15.0"
 K_YOYO_BASE = "https://dzhu.qq.com/yoyo"
 K_PEAK_BASE = "https://dzhu.qq.com/peak"
 K_NATIVE_API_BASE = "https://api.dnfhelper.qq.com"
+K_HELPER_NET_TEA_KEY = b"502ccc35a0e27a28"
+_XXTEA_DELTA = 0x9E3779B9
+
+
+def _to_uint32_list(data: bytes, *, include_length: bool) -> list[int]:
+    length = len(data)
+    n = (length + 3) >> 2
+    res = [0] * (n + 1 if include_length else n)
+    if include_length:
+        res[n] = length
+    for i, b in enumerate(data):
+        res[i >> 2] = (res[i >> 2] | (b << ((i & 3) << 3))) & 0xFFFFFFFF
+    return res
+
+
+def _to_byte_list(data: list[int], *, include_length: bool) -> bytes:
+    n = len(data) << 2
+    if include_length:
+        if not data:
+            return b""
+        m = data[-1]
+        max_len = (len(data) - 1) << 2
+        if m < 0 or m > max_len:
+            return b""
+        n = m
+    return bytes((data[i >> 2] >> ((i & 3) << 3)) & 0xFF for i in range(n))
+
+
+def xxtea_encrypt(data: bytes, key: bytes) -> bytes:
+    """Standard little-endian XXTEA encryption matching DNF Helper Android."""
+    if not data:
+        return b""
+    v = _to_uint32_list(data, include_length=True)
+    k = _to_uint32_list(key, include_length=False)
+    if len(k) < 4:
+        k.extend([0] * (4 - len(k)))
+    n = len(v) - 1
+    if n < 1:
+        return data
+    z = v[n]
+    y = v[0]
+    q = 6 + 52 // (n + 1)
+    s = 0
+    while q > 0:
+        q -= 1
+        s = (s + _XXTEA_DELTA) & 0xFFFFFFFF
+        e = (s >> 2) & 3
+        for p in range(n):
+            y = v[p + 1]
+            mx = (
+                (((z >> 5) ^ ((y << 2) & 0xFFFFFFFF)) + ((y >> 3) ^ ((z << 4) & 0xFFFFFFFF))) & 0xFFFFFFFF
+            ) ^ (((s ^ y) + (k[(p & 3) ^ e] ^ z)) & 0xFFFFFFFF)
+            z = v[p] = (v[p] + mx) & 0xFFFFFFFF
+        y = v[0]
+        mx = (
+            (((z >> 5) ^ ((y << 2) & 0xFFFFFFFF)) + ((y >> 3) ^ ((z << 4) & 0xFFFFFFFF))) & 0xFFFFFFFF
+        ) ^ (((s ^ y) + (k[(n & 3) ^ e] ^ z)) & 0xFFFFFFFF)
+        z = v[n] = (v[n] + mx) & 0xFFFFFFFF
+    return _to_byte_list(v, include_length=False)
+
+
+def xxtea_decrypt(data: bytes, key: bytes) -> bytes:
+    """Standard little-endian XXTEA decryption matching DNF Helper Android."""
+    if not data:
+        return b""
+    v = _to_uint32_list(data, include_length=False)
+    k = _to_uint32_list(key, include_length=False)
+    if len(k) < 4:
+        k.extend([0] * (4 - len(k)))
+    n = len(v) - 1
+    if n < 1:
+        return b""
+    z = v[n]
+    y = v[0]
+    q = 6 + 52 // (n + 1)
+    s = (q * _XXTEA_DELTA) & 0xFFFFFFFF
+    while s != 0:
+        e = (s >> 2) & 3
+        for p in range(n, 0, -1):
+            z = v[p - 1]
+            mx = (
+                (((z >> 5) ^ ((y << 2) & 0xFFFFFFFF)) + ((y >> 3) ^ ((z << 4) & 0xFFFFFFFF))) & 0xFFFFFFFF
+            ) ^ (((s ^ y) + (k[(p & 3) ^ e] ^ z)) & 0xFFFFFFFF)
+            y = v[p] = (v[p] - mx) & 0xFFFFFFFF
+        z = v[n]
+        mx = (
+            (((z >> 5) ^ ((y << 2) & 0xFFFFFFFF)) + ((y >> 3) ^ ((z << 4) & 0xFFFFFFFF))) & 0xFFFFFFFF
+        ) ^ (((s ^ y) + (k[e] ^ z)) & 0xFFFFFFFF)
+        y = v[0] = (v[0] - mx) & 0xFFFFFFFF
+        s = (s - _XXTEA_DELTA) & 0xFFFFFFFF
+    return _to_byte_list(v, include_length=True)
+
+
+def decode_helper_encrypted_response(content: bytes, headers: dict[str, str]) -> str:
+    """Decode DNF Helper XXTEA-encrypted (and optionally gzipped) API response."""
+    if not content:
+        return ""
+    stripped = content.lstrip(b" \t\r\n")
+    if stripped[:1] in (b"{", b"["):
+        return content.decode("utf-8", errors="replace")
+    plain = xxtea_decrypt(content, K_HELPER_NET_TEA_KEY)
+    if not plain:
+        return content.decode("utf-8", errors="replace")
+    is_gzip = str(headers.get("gh-gzip") or headers.get("GH-gzip") or "").lower() == "true"
+    if is_gzip or plain[:2] == b"\x1f\x8b":
+        try:
+            plain = gzip.decompress(plain)
+        except Exception:
+            pass
+    return plain.decode("utf-8", errors="replace")
 
 K_CHRONICLE_WEBVIEW_UA = (
     "Mozilla/5.0 (Linux; Android 13; 23113RKC6C Build/TKQ1.220829.002; wv) "
@@ -298,7 +409,7 @@ async def direct_fetch(
     *,
     method: str = "GET",
     headers: Optional[dict[str, str]] = None,
-    body: Optional[str] = None,
+    body: Optional[str | bytes] = None,
     follow_redirects: bool = True,
     max_redirects: int = 4,
 ) -> HttpResponseData:
@@ -321,7 +432,10 @@ async def direct_fetch(
 
         content_bytes: Optional[bytes] = None
         if current_body is not None and current_method not in ("GET", "HEAD"):
-            content_bytes = current_body.encode("utf-8")
+            if isinstance(current_body, (bytes, bytearray)):
+                content_bytes = bytes(current_body)
+            else:
+                content_bytes = current_body.encode("utf-8")
 
         resp = await client.request(
             current_method,
@@ -3123,18 +3237,24 @@ async def refresh_helper_token_silently(
         "cRand": str(int(time.time() * 1000)),
     }
     try:
+        encrypted_body = xxtea_encrypt(
+            urlencode(payload).encode("utf-8"),
+            K_HELPER_NET_TEA_KEY,
+        )
         res = await direct_fetch(
             client,
             CookieJar([]),
             f"{K_NATIVE_API_BASE}/user/login",
             method="POST",
             headers={
-                "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Content-Encrypt": "1",
+                "Accept-Encrypt": "1",
                 "User-Agent": f"GameHelper/{K_CHRONICLE_VERSION_NAME} Android",
             },
-            body=urlencode(payload),
+            body=encrypted_body,
         )
-        decoded = parse_loose_json(res.text_utf8())
+        decoded = parse_loose_json(decode_helper_encrypted_response(res.content, res.headers))
         if not isinstance(decoded, dict):
             return False, account, "静默续期响应格式异常"
         code = _as_int(decoded.get("returnCode") if decoded.get("returnCode") is not None else decoded.get("result"))
@@ -3169,8 +3289,9 @@ async def refresh_helper_token_silently(
                 "lastLoginAt": now_shanghai_iso(),
             }
             return True, updated_account, "DNF 助手已使用 90 天授权无感续期并在线"
-        msg = str(decoded.get("returnMsg") or decoded.get("msg") or "")
-        return False, account, f"自动续期失败（code={code}{' ' + msg if msg else ''}）"
+        msg = str(decoded.get("returnMsg") or decoded.get("msg") or "").strip()
+        empty_hint = "，服务端返回空数据" if not msg and isinstance(data, list) and not data else ""
+        return False, account, f"自动续期失败（code={code}{' ' + msg if msg else empty_hint}）"
     except Exception as exc:
         return False, account, f"自动续期网络异常：{exc}"
 

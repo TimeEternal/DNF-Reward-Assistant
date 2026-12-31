@@ -68,6 +68,7 @@ class AccountLogin {
     required this.original,
     required this.addAccount,
     required this.webPortal,
+    FileLogger? logger,
   }) {
     account = _blankAccount;
     client = DirectHttpClient(cookieJar: cookieJar);
@@ -76,6 +77,7 @@ class AccountLogin {
       writeAccount: (profile) async => account = profile,
       cookieJar: cookieJar,
       httpClient: client,
+      logger: logger,
     );
   }
 
@@ -360,6 +362,7 @@ class AppController extends ChangeNotifier {
       original: addAccount ? _newProfile() : currentAccount,
       addAccount: addAccount,
       webPortal: webPortal,
+      logger: _active.logger,
     );
     _login = attempt;
     notifyListeners();

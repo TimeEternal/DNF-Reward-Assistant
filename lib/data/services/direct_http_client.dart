@@ -74,12 +74,14 @@ class DirectHttpClient {
     required String method,
     required Map<String, String> headers,
     String? body,
+    Uint8List? bodyBytes,
     bool followRedirects = true,
     int maxRedirects = 4,
   }) async {
     var currentUrl = url;
     var currentMethod = method.toUpperCase();
     var currentBody = body;
+    Uint8List? currentBodyBytes = bodyBytes;
 
     for (var hop = 0; hop <= maxRedirects; hop++) {
       final uri = Uri.parse(currentUrl);
@@ -102,13 +104,16 @@ class DirectHttpClient {
         }
       }
 
-      final hasBody = currentBody != null &&
-          currentMethod != 'GET' &&
-          currentMethod != 'HEAD';
-      if (hasBody) {
-        final encoded = utf8.encode(currentBody);
-        req.headers.contentLength = encoded.length;
-        req.add(encoded);
+      if (currentMethod != 'GET' && currentMethod != 'HEAD') {
+        final Uint8List? payload =
+            currentBodyBytes ??
+            (currentBody != null
+                ? Uint8List.fromList(utf8.encode(currentBody))
+                : null);
+        if (payload != null) {
+          req.headers.contentLength = payload.length;
+          req.add(payload);
+        }
       }
 
       final res = await req.close().timeout(_responseTimeout);
@@ -133,6 +138,7 @@ class DirectHttpClient {
         currentUrl = uri.resolve(loc).toString();
         currentMethod = 'GET';
         currentBody = null;
+        currentBodyBytes = null;
         continue;
       }
 

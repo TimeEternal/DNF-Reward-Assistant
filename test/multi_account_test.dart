@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:dnf_helper/data/services/cookie_jar_store.dart';
+import 'package:dnf_helper/data/services/protocol_utils.dart';
 import 'package:dnf_helper/domain/models/account_models.dart';
 import 'package:dnf_helper/domain/models/activity_models.dart';
 import 'package:dnf_helper/ui/app_controller.dart';
@@ -313,20 +315,33 @@ void main() {
       final request = await refreshing.future.timeout(
         const Duration(seconds: 5),
       );
+      expect(request.headers.value('content-encrypt'), isNotEmpty);
+      expect(request.headers.value('accept-encrypt'), isNotEmpty);
+      final teaKey = Uint8List.fromList(utf8.encode(kDnfHelperNetTeaKey));
+      final reqBytes = Uint8List.fromList(
+        await request.fold<List<int>>(<int>[], (a, b) => a..addAll(b)),
+      );
       final form = Uri.splitQueryString(
-        await utf8.decoder.bind(request).join(),
+        utf8.decode(xxteaDecrypt(reqBytes, teaKey)),
       );
       expect(form['openid'], 'mock-openid-a');
       await controller.selectAccount(otherId);
-      request.response.write(
-        jsonEncode({
-          'returnCode': 0,
-          'data': {
-            'userId': 'helper-a',
-            'token': 'refreshed-a',
-            'uin': '12345678',
-          },
-        }),
+      request.response.add(
+        xxteaEncrypt(
+          Uint8List.fromList(
+            utf8.encode(
+              jsonEncode({
+                'returnCode': 0,
+                'data': {
+                  'userId': 'helper-a',
+                  'token': 'refreshed-a',
+                  'uin': '12345678',
+                },
+              }),
+            ),
+          ),
+          teaKey,
+        ),
       );
       await request.response.close();
       await refresh;
@@ -343,15 +358,22 @@ void main() {
       );
       handleHelperLogin = (request) async {
         await request.drain<void>();
-        request.response.write(
-          jsonEncode({
-            'returnCode': 0,
-            'data': {
-              'userId': 'helper-b',
-              'token': 'wrong-account',
-              'uin': '87654321',
-            },
-          }),
+        request.response.add(
+          xxteaEncrypt(
+            Uint8List.fromList(
+              utf8.encode(
+                jsonEncode({
+                  'returnCode': 0,
+                  'data': {
+                    'userId': 'helper-b',
+                    'token': 'wrong-account',
+                    'uin': '87654321',
+                  },
+                }),
+              ),
+            ),
+            teaKey,
+          ),
         );
         await request.response.close();
       };

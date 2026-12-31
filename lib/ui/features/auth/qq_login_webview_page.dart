@@ -174,9 +174,10 @@ class _QqLoginWebViewPageState extends State<QqLoginWebViewPage> {
     if (result.ok) {
       Navigator.of(context).pop(result.message);
     } else {
+      final msg = result.message.trim();
       setState(() {
         _exchanging = false;
-        _statusTip = result.message;
+        _statusTip = msg.isNotEmpty ? msg : '登录同步失败，请点击右上角刷新二维码后重试';
       });
     }
   }

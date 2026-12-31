@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:uuid/uuid.dart';
@@ -244,6 +245,31 @@ class AuthService {
     }
   }
 
+  Future<({int statusCode, String text})> _postEncryptedHelperLogin(
+    Map<String, String> params,
+  ) async {
+    final formBody = Uri(queryParameters: params).query;
+    final encryptedBody = xxteaEncrypt(
+      Uint8List.fromList(utf8.encode(formBody)),
+      Uint8List.fromList(utf8.encode(kDnfHelperNetTeaKey)),
+    );
+    final res = await httpClient.fetch(
+      'https://api.dnfhelper.qq.com/user/login',
+      method: 'POST',
+      headers: const {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'Content-Encrypt': '1',
+        'Accept-Encrypt': '1',
+        'User-Agent': 'GameHelper/$kDnfHelperVersionName Android',
+      },
+      bodyBytes: encryptedBody,
+    );
+    return (
+      statusCode: res.statusCode,
+      text: decodeHelperEncryptedResponse(res.bytes, res.headers),
+    );
+  }
+
   Future<({bool ok, AccountProfile account, String message})>
   refreshHelperSessionSilently(AccountProfile account) async {
     final helper = account.helperAuth;
@@ -261,35 +287,22 @@ class AuthService {
     }
 
     try {
-      final formBody = Uri(
-        queryParameters: {
-          'loginType': 'qqConnect',
-          'appId': kDnfHelperAppId,
-          'keyType': '1',
-          'openid': openid,
-          'accessToken': accessToken,
-          'expiresIn': '7776000',
-          'payToken': '',
-          'cGameId': '1006',
-          'cCurrentGameId': '1006',
-          'cSystem': 'android',
-          'cClientVersionCode': kDnfHelperVersionCode,
-          'cClientVersionName': kDnfHelperVersionName,
-          'cRand': DateTime.now().millisecondsSinceEpoch.toString(),
-        },
-      ).query;
-
-      final res = await httpClient.fetch(
-        'https://api.dnfhelper.qq.com/user/login',
-        method: 'POST',
-        headers: const {
-          'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-          'User-Agent': 'GameHelper/$kDnfHelperVersionName Android',
-        },
-        body: formBody,
-      );
-      final text = res.textUtf8();
-      final decoded = jsonDecode(text);
+      final res = await _postEncryptedHelperLogin({
+        'loginType': 'qqConnect',
+        'appId': kDnfHelperAppId,
+        'keyType': '1',
+        'openid': openid,
+        'accessToken': accessToken,
+        'expiresIn': '7776000',
+        'payToken': '',
+        'cGameId': '1006',
+        'cCurrentGameId': '1006',
+        'cSystem': 'android',
+        'cClientVersionCode': kDnfHelperVersionCode,
+        'cClientVersionName': kDnfHelperVersionName,
+        'cRand': DateTime.now().millisecondsSinceEpoch.toString(),
+      });
+      final decoded = jsonDecode(res.text);
       if (decoded is! Map<String, dynamic>) {
         return (ok: false, account: account, message: '静默续期响应格式异常');
       }
@@ -334,15 +347,17 @@ class AuthService {
         );
         return (ok: true, account: updated, message: 'DNF 助手已使用 90 天授权无感续期并在线');
       }
-      final msg = (decoded['returnMsg'] ?? decoded['msg'] ?? '').toString();
+      final msg = (decoded['returnMsg'] ?? decoded['msg'] ?? '').toString().trim();
+      final emptyDataHint =
+          msg.isEmpty && data is List && data.isEmpty ? '，服务端返回空数据' : '';
       await logger?.logApp(
         'HELPER_AUTH',
-        'Silent refresh rejected code=$code msg=$msg',
+        'Silent refresh rejected code=$code msg=$msg dataType=${data.runtimeType}',
       );
       return (
         ok: false,
         account: account,
-        message: '自动续期失败（code=$code${msg.isNotEmpty ? ' $msg' : ''}）',
+        message: '自动续期失败（code=$code${msg.isNotEmpty ? ' $msg' : emptyDataHint}）',
       );
     } catch (e) {
       await logger?.logApp('HELPER_AUTH', 'Silent refresh error: $e');
@@ -778,34 +793,22 @@ class AuthService {
       return (ok: false, creds: null, message: '获取 QQ openid 失败，请重试');
     }
 
-    final formBody = Uri(
-      queryParameters: {
-        'loginType': 'qqConnect',
-        'appId': kDnfHelperAppId,
-        'keyType': '1',
-        'openid': openid,
-        'accessToken': frag.accessToken,
-        'expiresIn': frag.expiresIn,
-        'payToken': frag.payToken,
-        'cGameId': '1006',
-        'cCurrentGameId': '1006',
-        'cSystem': 'android',
-        'cClientVersionCode': kDnfHelperVersionCode,
-        'cClientVersionName': kDnfHelperVersionName,
-        'cRand': DateTime.now().millisecondsSinceEpoch.toString(),
-      },
-    ).query;
-
-    final loginRes = await httpClient.fetch(
-      'https://api.dnfhelper.qq.com/user/login',
-      method: 'POST',
-      headers: const {
-        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-        'User-Agent': 'GameHelper/$kDnfHelperVersionName Android',
-      },
-      body: formBody,
-    );
-    final loginText = loginRes.textUtf8();
+    final loginRes = await _postEncryptedHelperLogin({
+      'loginType': 'qqConnect',
+      'appId': kDnfHelperAppId,
+      'keyType': '1',
+      'openid': openid,
+      'accessToken': frag.accessToken,
+      'expiresIn': frag.expiresIn,
+      'payToken': frag.payToken,
+      'cGameId': '1006',
+      'cCurrentGameId': '1006',
+      'cSystem': 'android',
+      'cClientVersionCode': kDnfHelperVersionCode,
+      'cClientVersionName': kDnfHelperVersionName,
+      'cRand': DateTime.now().millisecondsSinceEpoch.toString(),
+    });
+    final loginText = loginRes.text;
     await logger?.logApp(
       'HELPER_AUTH',
       '/user/login status=${loginRes.statusCode}',
@@ -894,14 +897,16 @@ class AuthService {
         );
       }
 
-      return (
-        ok: false,
-        creds: null,
-        message:
-            (json['returnMsg'] ??
-                    '换取助手凭据失败（code=${json['returnCode'] ?? json['result']}）')
-                .toString(),
+      final rawMsg = (json['returnMsg'] ?? json['msg'] ?? '').toString().trim();
+      final code = json['returnCode'] ?? json['result'];
+      await logger?.logApp(
+        'HELPER_AUTH',
+        '/user/login rejected code=$code msg=$rawMsg dataType=${data.runtimeType}',
       );
+      final errMessage = rawMsg.isNotEmpty
+          ? rawMsg
+          : '换取助手凭据失败（code=$code${data is List && data.isEmpty ? '，服务端返回空数据' : ''}）';
+      return (ok: false, creds: null, message: errMessage);
     } catch (e) {
       return (ok: false, creds: null, message: '解析助手登录响应失败：$e');
     }

@@ -414,10 +414,41 @@ class ApiEndpointTests(unittest.TestCase):
 
 
 class CloudHelperSilentRefreshTests(unittest.IsolatedAsyncioTestCase):
+    def test_xxtea_roundtrip_and_encrypted_gzip_response(self) -> None:
+        import gzip
+
+        from engine import (
+            K_HELPER_NET_TEA_KEY,
+            decode_helper_encrypted_response,
+            xxtea_decrypt,
+            xxtea_encrypt,
+        )
+
+        for sample in (b"", b"a", b"12345678", "openid=abc&name=地下城与勇士助手".encode("utf-8")):
+            enc = xxtea_encrypt(sample, K_HELPER_NET_TEA_KEY)
+            self.assertEqual(xxtea_decrypt(enc, K_HELPER_NET_TEA_KEY), sample)
+
+        raw_json = '{"returnCode":0,"data":{"userName":"冒险家"}}'.encode("utf-8")
+        enc_json = xxtea_encrypt(raw_json, K_HELPER_NET_TEA_KEY)
+        self.assertEqual(decode_helper_encrypted_response(enc_json, {}), raw_json.decode("utf-8"))
+
+        enc_gz = xxtea_encrypt(gzip.compress(raw_json), K_HELPER_NET_TEA_KEY)
+        self.assertEqual(
+            decode_helper_encrypted_response(enc_gz, {"gh-gzip": "true"}),
+            raw_json.decode("utf-8"),
+        )
+        self.assertEqual(decode_helper_encrypted_response(raw_json, {}), raw_json.decode("utf-8"))
+
     async def test_probe_account_auth_silently_refreshes_expired_helper_token(self) -> None:
         from unittest.mock import patch
 
-        from engine import HttpResponseData, probe_account_auth
+        from engine import (
+            K_HELPER_NET_TEA_KEY,
+            HttpResponseData,
+            probe_account_auth,
+            xxtea_decrypt,
+            xxtea_encrypt,
+        )
 
         calls: list[str] = []
 
@@ -430,9 +461,18 @@ class CloudHelperSilentRefreshTests(unittest.IsolatedAsyncioTestCase):
                     headers={},
                 )
             if "api.dnfhelper.qq.com/user/login" in url:
+                self.assertTrue((headers or {}).get("Content-Encrypt"))
+                self.assertTrue((headers or {}).get("Accept-Encrypt"))
+                self.assertIsInstance(body, bytes)
+                plain_req = xxtea_decrypt(body, K_HELPER_NET_TEA_KEY).decode("utf-8")
+                self.assertIn("openid=openid-90d", plain_req)
+                enc_resp = xxtea_encrypt(
+                    b'{"returnCode":0,"data":{"userId":"100000002","token":"fresh-token","uin":"100000001"}}',
+                    K_HELPER_NET_TEA_KEY,
+                )
                 return HttpResponseData(
                     status_code=200,
-                    content=b'{"returnCode":0,"data":{"userId":"100000002","token":"fresh-token","uin":"100000001"}}',
+                    content=enc_resp,
                     headers={},
                 )
             if "dzhu.qq.com/yoyo/dnf/getusertasklist" in url:
@@ -468,12 +508,15 @@ class CloudHelperSilentRefreshTests(unittest.IsolatedAsyncioTestCase):
     async def test_refresh_helper_token_rejects_mismatched_account(self) -> None:
         from unittest.mock import patch
 
-        from engine import HttpResponseData, refresh_helper_token_silently
+        from engine import K_HELPER_NET_TEA_KEY, HttpResponseData, refresh_helper_token_silently, xxtea_encrypt
 
         async def fake_fetch(client, cookie_jar, url, *, method="GET", headers=None, body=None, follow_redirects=True):
             return HttpResponseData(
                 status_code=200,
-                content=b'{"returnCode":0,"data":{"userId":"999999","token":"wrong-tok","uin":"87654321"}}',
+                content=xxtea_encrypt(
+                    b'{"returnCode":0,"data":{"userId":"999999","token":"wrong-tok","uin":"87654321"}}',
+                    K_HELPER_NET_TEA_KEY,
+                ),
                 headers={},
             )
 

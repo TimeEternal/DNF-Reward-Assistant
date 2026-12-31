@@ -16,6 +16,42 @@ import 'package:dnf_helper/ui/features/dashboard/report_sheet.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+class _LocalHostRedirectOverrides extends HttpOverrides {
+  _LocalHostRedirectOverrides(this.port);
+  final int port;
+
+  @override
+  HttpClient createHttpClient(SecurityContext? context) =>
+      _RedirectClient(super.createHttpClient(context), port);
+}
+
+class _RedirectClient extends Fake implements HttpClient {
+  _RedirectClient(this.delegate, this.port);
+  final HttpClient delegate;
+  final int port;
+
+  @override
+  set connectionTimeout(Duration? value) => delegate.connectionTimeout = value;
+  @override
+  set idleTimeout(Duration value) => delegate.idleTimeout = value;
+  @override
+  set autoUncompress(bool value) => delegate.autoUncompress = value;
+  @override
+  set findProxy(String Function(Uri)? value) => delegate.findProxy = value;
+
+  @override
+  Future<HttpClientRequest> openUrl(String method, Uri url) {
+    if (url.host == '127.0.0.1') return delegate.openUrl(method, url);
+    if (url.host == 'api.dnfhelper.qq.com' && url.path == '/user/login') {
+      return delegate.openUrl(method, Uri.http('127.0.0.1:$port', url.path));
+    }
+    throw StateError('Unexpected host: ${url.host}${url.path}');
+  }
+
+  @override
+  void close({bool force = false}) => delegate.close(force: force);
+}
+
 void main() {
   group('protocol_utils', () {
     test('encodeFormParams encodes query pairs and honors skipEmpty', () {
@@ -99,6 +135,107 @@ void main() {
       expect(err['returnCode'], -1);
       expect(err['result'], -1);
       expect(err['returnMsg'], '<html>bad gateway</html>');
+    });
+
+    test('xxteaEncrypt/xxteaDecrypt roundtrip covers empty, short, and UTF-8 payloads', () {
+      final key = Uint8List.fromList(utf8.encode(kDnfHelperNetTeaKey));
+      for (final sample in ['', 'a', '12345678', 'openid=abc&name=地下城与勇士助手']) {
+        final plain = Uint8List.fromList(utf8.encode(sample));
+        final enc = xxteaEncrypt(plain, key);
+        if (sample.isEmpty) {
+          expect(enc, isEmpty);
+          expect(xxteaDecrypt(enc, key), isEmpty);
+        } else {
+          expect(enc, isNot(equals(plain)));
+          expect(utf8.decode(xxteaDecrypt(enc, key)), sample);
+        }
+      }
+    });
+
+    test('decodeHelperEncryptedResponse handles XXTEA, XXTEA+gzip, and plaintext JSON', () {
+      final key = Uint8List.fromList(utf8.encode(kDnfHelperNetTeaKey));
+      const payload = '{"returnCode":0,"data":{"userName":"冒险家"}}';
+      final plainBytes = Uint8List.fromList(utf8.encode(payload));
+
+      // XXTEA-encrypted JSON
+      final encrypted = xxteaEncrypt(plainBytes, key);
+      expect(decodeHelperEncryptedResponse(encrypted, const {}), payload);
+
+      // XXTEA + gzip
+      final gzipped = Uint8List.fromList(gzip.encode(plainBytes));
+      final encGzipped = xxteaEncrypt(gzipped, key);
+      expect(
+        decodeHelperEncryptedResponse(encGzipped, const {'gh-gzip': 'true'}),
+        payload,
+      );
+
+      // Plaintext JSON fallback
+      expect(decodeHelperEncryptedResponse(plainBytes, const {}), payload);
+      expect(
+        decodeHelperEncryptedResponse(
+          Uint8List.fromList(utf8.encode('  $payload')),
+          const {},
+        ),
+        '  $payload',
+      );
+    });
+  });
+
+  group('AuthService encrypted /user/login', () {
+    test('returns descriptive error when returnMsg is empty string and data is empty list', () async {
+      final key = Uint8List.fromList(utf8.encode(kDnfHelperNetTeaKey));
+      const emptyDataResp =
+          '{"result":0,"returnCode":0,"returnMsg":"","data":[]}';
+
+      for (final encryptResponse in [false, true]) {
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => server.close(force: true));
+        server.listen((req) async {
+          req.response.persistentConnection = false;
+          expect(req.headers.value('content-encrypt'), isNotEmpty);
+          expect(req.headers.value('accept-encrypt'), isNotEmpty);
+          final reqBytes = Uint8List.fromList(
+            await req.fold<List<int>>(<int>[], (a, b) => a..addAll(b)),
+          );
+          final form = Uri.splitQueryString(
+            utf8.decode(xxteaDecrypt(reqBytes, key)),
+          );
+          expect(form['openid'], 'OID-TEST');
+          if (encryptResponse) {
+            req.response.add(
+              xxteaEncrypt(Uint8List.fromList(utf8.encode(emptyDataResp)), key),
+            );
+          } else {
+            req.response.write(emptyDataResp);
+          }
+          await req.response.close();
+        });
+
+        final overrides = _LocalHostRedirectOverrides(server.port);
+        final res = await HttpOverrides.runWithHttpOverrides(() {
+          final jar = CookieJarStore();
+          final client = DirectHttpClient(cookieJar: jar);
+          addTearDown(client.close);
+          final service = AuthService(
+            readAccount: () => const AccountProfile(),
+            writeAccount: (a) async => a,
+            cookieJar: jar,
+            httpClient: client,
+          );
+          return service.exchangeForHelperCredentials(
+            const OAuthTokenFragment(
+              accessToken: 'AT-TEST',
+              expiresIn: '7776000',
+              payToken: 'PT-TEST',
+              openid: 'OID-TEST',
+            ),
+          );
+        }, overrides);
+
+        expect(res.ok, isFalse);
+        expect(res.message, contains('code=0'));
+        expect(res.message, contains('空数据'));
+      }
     });
   });
 
