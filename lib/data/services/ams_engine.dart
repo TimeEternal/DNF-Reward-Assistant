@@ -362,7 +362,7 @@ BuiltRequest _buildHttpRequest({
   final method = cfg.method.toUpperCase();
   String? body;
   if (method == 'POST' || method == 'PUT' || method == 'PATCH') {
-    final bodyType = cfg.bodyType;
+    final bodyType = cfg.bodyType.trim().toLowerCase();
     if (bodyType == 'form' && cfg.bodyMap != null) {
       final form = <String, String>{
         for (final e in cfg.bodyMap!.entries)
@@ -376,11 +376,10 @@ BuiltRequest _buildHttpRequest({
     } else if (bodyType == 'json') {
       if (cfg.bodyRaw != null) {
         body = interpolateTemplate(cfg.bodyRaw!, vars);
+      } else if (cfg.bodyJson != null) {
+        body = jsonEncode(_interpolateDynamic(cfg.bodyJson, vars));
       } else if (cfg.bodyMap != null) {
-        body = jsonEncode({
-          for (final e in cfg.bodyMap!.entries)
-            e.key: interpolateTemplate(e.value, vars),
-        });
+        body = jsonEncode(_interpolateDynamic(cfg.bodyMap, vars));
       }
       headers.putIfAbsent(
         'Content-Type',

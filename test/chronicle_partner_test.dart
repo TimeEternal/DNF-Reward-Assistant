@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:dnf_helper/data/services/chronicle_engine.dart';
 import 'package:dnf_helper/data/services/direct_http_client.dart';
+import 'package:dnf_helper/data/services/protocol_utils.dart';
 import 'package:dnf_helper/domain/models/account_models.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -45,7 +46,7 @@ void main() {
             expect(fields['uniqueRoleId'], 'unique-$id');
             expect(
               headers['Clsq-Verify'],
-              buildClsqVerifyHeader('token-$id', qq, id),
+              buildHelperClsqVerifyHeader('token-$id', qq, id),
             );
             final signature = fields.remove('sig');
             expect(signature, signChronicleRequest('POST', uri.path, fields));

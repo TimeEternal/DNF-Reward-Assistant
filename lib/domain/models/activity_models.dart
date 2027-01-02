@@ -45,11 +45,49 @@ enum StepKind {
 }
 
 const String kLegacyDaojuActivityId = 'live-dnf-daoju-judou';
+const Object _unset = Object();
 
 bool isLegacyDaojuStep(ActivityConfig activity, ActivityStep step) =>
     activity.id == kLegacyDaojuActivityId ||
     (step.kind == StepKind.ams &&
         step.ams?.sServiceType.toLowerCase() == 'djc');
+
+Map<String, dynamic> _asStringMap(Map<dynamic, dynamic> raw) {
+  if (raw is Map<String, dynamic>) return raw;
+  return <String, dynamic>{
+    for (final entry in raw.entries) entry.key.toString(): entry.value,
+  };
+}
+
+Map<String, dynamic>? _asStringMapOrNull(Object? raw) =>
+    raw is Map ? _asStringMap(raw) : null;
+
+Iterable<Map<String, dynamic>> _iterStringMaps(Iterable<dynamic> items) sync* {
+  for (final item in items) {
+    if (item is Map) yield _asStringMap(item);
+  }
+}
+
+dynamic _normalizeJsonNode(dynamic node) {
+  if (node is Map) {
+    return <String, dynamic>{
+      for (final entry in node.entries)
+        entry.key.toString(): _normalizeJsonNode(entry.value),
+    };
+  }
+  if (node is List) {
+    return <dynamic>[for (final item in node) _normalizeJsonNode(item)];
+  }
+  return node;
+}
+
+int? _readFiniteInt(Object? raw) {
+  if (raw is int && raw.isFinite) return raw;
+  if (raw is num && raw.isFinite) return raw.toInt();
+  return null;
+}
+
+bool _isFiniteInt(Object? value) => value is int && value.isFinite;
 
 Map<String, String>? _readStringMap(dynamic raw) {
   if (raw is! Map) return null;
@@ -79,6 +117,30 @@ class AmsStepConfig {
   final Map<String, String>? queryParams;
   final Map<String, String>? extraParams;
 
+  AmsStepConfig copyWith({
+    Object? endpoint = _unset,
+    String? sServiceType,
+    String? iActivityId,
+    String? iFlowId,
+    Object? referer = _unset,
+    Object? queryParams = _unset,
+    Object? extraParams = _unset,
+  }) =>
+      AmsStepConfig(
+        endpoint:
+            identical(endpoint, _unset) ? this.endpoint : endpoint as String?,
+        sServiceType: sServiceType ?? this.sServiceType,
+        iActivityId: iActivityId ?? this.iActivityId,
+        iFlowId: iFlowId ?? this.iFlowId,
+        referer: identical(referer, _unset) ? this.referer : referer as String?,
+        queryParams: identical(queryParams, _unset)
+            ? this.queryParams
+            : queryParams as Map<String, String>?,
+        extraParams: identical(extraParams, _unset)
+            ? this.extraParams
+            : extraParams as Map<String, String>?,
+      );
+
   Map<String, dynamic> toJson() => {
         if (endpoint != null && endpoint!.isNotEmpty) 'endpoint': endpoint,
         'sServiceType': sServiceType,
@@ -91,15 +153,18 @@ class AmsStepConfig {
           'extraParams': extraParams,
       };
 
-  factory AmsStepConfig.fromJson(Map<String, dynamic> json) => AmsStepConfig(
-        endpoint: json['endpoint']?.toString(),
-        sServiceType: (json['sServiceType'] ?? 'dnf').toString(),
-        iActivityId: (json['iActivityId'] ?? '').toString(),
-        iFlowId: (json['iFlowId'] ?? '').toString(),
-        referer: json['referer']?.toString(),
-        queryParams: _readStringMap(json['queryParams']),
-        extraParams: _readStringMap(json['extraParams']),
-      );
+  factory AmsStepConfig.fromJson(Map<dynamic, dynamic> rawJson) {
+    final json = _asStringMap(rawJson);
+    return AmsStepConfig(
+      endpoint: json['endpoint']?.toString(),
+      sServiceType: (json['sServiceType'] ?? 'dnf').toString(),
+      iActivityId: (json['iActivityId'] ?? '').toString(),
+      iFlowId: (json['iFlowId'] ?? '').toString(),
+      referer: json['referer']?.toString(),
+      queryParams: _readStringMap(json['queryParams']),
+      extraParams: _readStringMap(json['extraParams']),
+    );
+  }
 }
 
 class IdeStepConfig {
@@ -123,6 +188,34 @@ class IdeStepConfig {
   final Map<String, String>? queryParams;
   final Map<String, String>? extraParams;
 
+  IdeStepConfig copyWith({
+    Object? endpoint = _unset,
+    String? iChartId,
+    Object? iSubChartId = _unset,
+    String? sIdeToken,
+    Object? referer = _unset,
+    Object? easUrl = _unset,
+    Object? queryParams = _unset,
+    Object? extraParams = _unset,
+  }) =>
+      IdeStepConfig(
+        endpoint:
+            identical(endpoint, _unset) ? this.endpoint : endpoint as String?,
+        iChartId: iChartId ?? this.iChartId,
+        iSubChartId: identical(iSubChartId, _unset)
+            ? this.iSubChartId
+            : iSubChartId as String?,
+        sIdeToken: sIdeToken ?? this.sIdeToken,
+        referer: identical(referer, _unset) ? this.referer : referer as String?,
+        easUrl: identical(easUrl, _unset) ? this.easUrl : easUrl as String?,
+        queryParams: identical(queryParams, _unset)
+            ? this.queryParams
+            : queryParams as Map<String, String>?,
+        extraParams: identical(extraParams, _unset)
+            ? this.extraParams
+            : extraParams as Map<String, String>?,
+      );
+
   Map<String, dynamic> toJson() => {
         if (endpoint != null && endpoint!.isNotEmpty) 'endpoint': endpoint,
         'iChartId': iChartId,
@@ -137,16 +230,19 @@ class IdeStepConfig {
           'extraParams': extraParams,
       };
 
-  factory IdeStepConfig.fromJson(Map<String, dynamic> json) => IdeStepConfig(
-        endpoint: json['endpoint']?.toString(),
-        iChartId: (json['iChartId'] ?? '').toString(),
-        iSubChartId: json['iSubChartId']?.toString(),
-        sIdeToken: (json['sIdeToken'] ?? '').toString(),
-        referer: json['referer']?.toString(),
-        easUrl: json['easUrl']?.toString(),
-        queryParams: _readStringMap(json['queryParams']),
-        extraParams: _readStringMap(json['extraParams']),
-      );
+  factory IdeStepConfig.fromJson(Map<dynamic, dynamic> rawJson) {
+    final json = _asStringMap(rawJson);
+    return IdeStepConfig(
+      endpoint: json['endpoint']?.toString(),
+      iChartId: (json['iChartId'] ?? '').toString(),
+      iSubChartId: json['iSubChartId']?.toString(),
+      sIdeToken: (json['sIdeToken'] ?? '').toString(),
+      referer: json['referer']?.toString(),
+      easUrl: json['easUrl']?.toString(),
+      queryParams: _readStringMap(json['queryParams']),
+      extraParams: _readStringMap(json['extraParams']),
+    );
+  }
 }
 
 class IdeBindStepConfig {
@@ -166,6 +262,24 @@ class IdeBindStepConfig {
   final String commitToken;
   final String? referer;
 
+  IdeBindStepConfig copyWith({
+    Object? endpoint = _unset,
+    String? queryChartId,
+    String? queryToken,
+    String? commitChartId,
+    String? commitToken,
+    Object? referer = _unset,
+  }) =>
+      IdeBindStepConfig(
+        endpoint:
+            identical(endpoint, _unset) ? this.endpoint : endpoint as String?,
+        queryChartId: queryChartId ?? this.queryChartId,
+        queryToken: queryToken ?? this.queryToken,
+        commitChartId: commitChartId ?? this.commitChartId,
+        commitToken: commitToken ?? this.commitToken,
+        referer: identical(referer, _unset) ? this.referer : referer as String?,
+      );
+
   Map<String, dynamic> toJson() => {
         if (endpoint != null && endpoint!.isNotEmpty) 'endpoint': endpoint,
         'queryChartId': queryChartId,
@@ -175,15 +289,17 @@ class IdeBindStepConfig {
         if (referer != null && referer!.isNotEmpty) 'referer': referer,
       };
 
-  factory IdeBindStepConfig.fromJson(Map<String, dynamic> json) =>
-      IdeBindStepConfig(
-        endpoint: json['endpoint']?.toString(),
-        queryChartId: (json['queryChartId'] ?? '').toString(),
-        queryToken: (json['queryToken'] ?? '').toString(),
-        commitChartId: (json['commitChartId'] ?? '').toString(),
-        commitToken: (json['commitToken'] ?? '').toString(),
-        referer: json['referer']?.toString(),
-      );
+  factory IdeBindStepConfig.fromJson(Map<dynamic, dynamic> rawJson) {
+    final json = _asStringMap(rawJson);
+    return IdeBindStepConfig(
+      endpoint: json['endpoint']?.toString(),
+      queryChartId: (json['queryChartId'] ?? '').toString(),
+      queryToken: (json['queryToken'] ?? '').toString(),
+      commitChartId: (json['commitChartId'] ?? '').toString(),
+      commitToken: (json['commitToken'] ?? '').toString(),
+      referer: json['referer']?.toString(),
+    );
+  }
 }
 
 class CeibaStepConfig {
@@ -203,6 +319,26 @@ class CeibaStepConfig {
   final String? referer;
   final Map<String, dynamic>? extraData;
 
+  CeibaStepConfig copyWith({
+    Object? endpoint = _unset,
+    String? bizId,
+    String? actId,
+    String? flowId,
+    Object? referer = _unset,
+    Object? extraData = _unset,
+  }) =>
+      CeibaStepConfig(
+        endpoint:
+            identical(endpoint, _unset) ? this.endpoint : endpoint as String?,
+        bizId: bizId ?? this.bizId,
+        actId: actId ?? this.actId,
+        flowId: flowId ?? this.flowId,
+        referer: identical(referer, _unset) ? this.referer : referer as String?,
+        extraData: identical(extraData, _unset)
+            ? this.extraData
+            : extraData as Map<String, dynamic>?,
+      );
+
   Map<String, dynamic> toJson() => {
         if (endpoint != null && endpoint!.isNotEmpty) 'endpoint': endpoint,
         'bizId': bizId,
@@ -212,16 +348,20 @@ class CeibaStepConfig {
         if (extraData != null && extraData!.isNotEmpty) 'extraData': extraData,
       };
 
-  factory CeibaStepConfig.fromJson(Map<String, dynamic> json) => CeibaStepConfig(
-        endpoint: json['endpoint']?.toString(),
-        bizId: (json['bizId'] ?? 'tgclub').toString(),
-        actId: (json['actId'] ?? '').toString(),
-        flowId: (json['flowId'] ?? '').toString(),
-        referer: json['referer']?.toString(),
-        extraData: json['extraData'] is Map<String, dynamic>
-            ? json['extraData'] as Map<String, dynamic>
-            : null,
-      );
+  factory CeibaStepConfig.fromJson(Map<dynamic, dynamic> rawJson) {
+    final json = _asStringMap(rawJson);
+    final rawExtra = json['extraData'];
+    return CeibaStepConfig(
+      endpoint: json['endpoint']?.toString(),
+      bizId: (json['bizId'] ?? 'tgclub').toString(),
+      actId: (json['actId'] ?? '').toString(),
+      flowId: (json['flowId'] ?? '').toString(),
+      referer: json['referer']?.toString(),
+      extraData: rawExtra is Map
+          ? _normalizeJsonNode(rawExtra) as Map<String, dynamic>
+          : null,
+    );
+  }
 }
 
 class ChronicleStepConfig {
@@ -237,6 +377,19 @@ class ChronicleStepConfig {
   final bool claimSign;
   final bool claimLevelRewards;
 
+  ChronicleStepConfig copyWith({
+    bool? reportBehaviors,
+    bool? claimTasks,
+    bool? claimSign,
+    bool? claimLevelRewards,
+  }) =>
+      ChronicleStepConfig(
+        reportBehaviors: reportBehaviors ?? this.reportBehaviors,
+        claimTasks: claimTasks ?? this.claimTasks,
+        claimSign: claimSign ?? this.claimSign,
+        claimLevelRewards: claimLevelRewards ?? this.claimLevelRewards,
+      );
+
   Map<String, dynamic> toJson() => {
         'reportBehaviors': reportBehaviors,
         'claimTasks': claimTasks,
@@ -244,13 +397,15 @@ class ChronicleStepConfig {
         'claimLevelRewards': claimLevelRewards,
       };
 
-  factory ChronicleStepConfig.fromJson(Map<String, dynamic> json) =>
-      ChronicleStepConfig(
-        reportBehaviors: json['reportBehaviors'] != false,
-        claimTasks: json['claimTasks'] != false,
-        claimSign: json['claimSign'] != false,
-        claimLevelRewards: json['claimLevelRewards'] != false,
-      );
+  factory ChronicleStepConfig.fromJson(Map<dynamic, dynamic> rawJson) {
+    final json = _asStringMap(rawJson);
+    return ChronicleStepConfig(
+      reportBehaviors: json['reportBehaviors'] != false,
+      claimTasks: json['claimTasks'] != false,
+      claimSign: json['claimSign'] != false,
+      claimLevelRewards: json['claimLevelRewards'] != false,
+    );
+  }
 }
 
 class ExchangePriorityPref {
@@ -273,11 +428,13 @@ class ExchangePriorityPref {
         'enabled': enabled,
       };
 
-  factory ExchangePriorityPref.fromJson(Map<String, dynamic> json) =>
-      ExchangePriorityPref(
-        key: (json['key'] ?? '').toString(),
-        enabled: json['enabled'] != false,
-      );
+  factory ExchangePriorityPref.fromJson(Map<dynamic, dynamic> rawJson) {
+    final json = _asStringMap(rawJson);
+    return ExchangePriorityPref(
+      key: (json['key'] ?? '').toString(),
+      enabled: json['enabled'] != false,
+    );
+  }
 }
 
 class ExchangePriorityItem {
@@ -328,17 +485,18 @@ class ExchangePriorityItem {
         'enabled': enabled,
       };
 
-  factory ExchangePriorityItem.fromJson(Map<String, dynamic> json) =>
-      ExchangePriorityItem(
-        key: (json['key'] ?? '').toString(),
-        label: (json['label'] ?? '').toString(),
-        matchKeyword: (json['matchKeyword'] ?? '').toString(),
-        rewardId: json['rewardId']?.toString(),
-        cost: json['cost'] is num ? (json['cost'] as num).toInt() : null,
-        userLimit:
-            json['userLimit'] is num ? (json['userLimit'] as num).toInt() : null,
-        enabled: json['enabled'] != false,
-      );
+  factory ExchangePriorityItem.fromJson(Map<dynamic, dynamic> rawJson) {
+    final json = _asStringMap(rawJson);
+    return ExchangePriorityItem(
+      key: (json['key'] ?? '').toString(),
+      label: (json['label'] ?? '').toString(),
+      matchKeyword: (json['matchKeyword'] ?? '').toString(),
+      rewardId: json['rewardId']?.toString(),
+      cost: _readFiniteInt(json['cost']),
+      userLimit: _readFiniteInt(json['userLimit']),
+      enabled: json['enabled'] != false,
+    );
+  }
 }
 
 List<ExchangePriorityItem> resolveOrderedExchangeCatalog(
@@ -425,6 +583,67 @@ class HelperActStepConfig {
     return fallback ?? key;
   }
 
+  HelperActStepConfig copyWith({
+    String? baseUrl,
+    String? routePrefix,
+    String? activityId,
+    String? source,
+    String? gameId,
+    String? cGameId,
+    Object? referer = _unset,
+    Object? topicId = _unset,
+    Object? shareTaskFallbackId = _unset,
+    bool? completeTasks,
+    bool? doLottery,
+    int? maxLotteryDraws,
+    bool? claimCumRewards,
+    bool? autoExchange,
+    bool? truncateExchange,
+    String? currencyName,
+    Object? currencyField = _unset,
+    Object? remainTimesField = _unset,
+    Object? extraParams = _unset,
+    Object? actions = _unset,
+    Object? directCompleteTaskTypes = _unset,
+    List<ExchangePriorityItem>? exchangeCatalog,
+  }) =>
+      HelperActStepConfig(
+        baseUrl: baseUrl ?? this.baseUrl,
+        routePrefix: routePrefix ?? this.routePrefix,
+        activityId: activityId ?? this.activityId,
+        source: source ?? this.source,
+        gameId: gameId ?? this.gameId,
+        cGameId: cGameId ?? this.cGameId,
+        referer: identical(referer, _unset) ? this.referer : referer as String?,
+        topicId: identical(topicId, _unset) ? this.topicId : topicId as String?,
+        shareTaskFallbackId: identical(shareTaskFallbackId, _unset)
+            ? this.shareTaskFallbackId
+            : shareTaskFallbackId as String?,
+        completeTasks: completeTasks ?? this.completeTasks,
+        doLottery: doLottery ?? this.doLottery,
+        maxLotteryDraws: maxLotteryDraws ?? this.maxLotteryDraws,
+        claimCumRewards: claimCumRewards ?? this.claimCumRewards,
+        autoExchange: autoExchange ?? this.autoExchange,
+        truncateExchange: truncateExchange ?? this.truncateExchange,
+        currencyName: currencyName ?? this.currencyName,
+        currencyField: identical(currencyField, _unset)
+            ? this.currencyField
+            : currencyField as String?,
+        remainTimesField: identical(remainTimesField, _unset)
+            ? this.remainTimesField
+            : remainTimesField as String?,
+        extraParams: identical(extraParams, _unset)
+            ? this.extraParams
+            : extraParams as Map<String, String>?,
+        actions: identical(actions, _unset)
+            ? this.actions
+            : actions as Map<String, String>?,
+        directCompleteTaskTypes: identical(directCompleteTaskTypes, _unset)
+            ? this.directCompleteTaskTypes
+            : directCompleteTaskTypes as List<String>?,
+        exchangeCatalog: exchangeCatalog ?? this.exchangeCatalog,
+      );
+
   Map<String, dynamic> toJson() => {
         'baseUrl': baseUrl,
         'routePrefix': routePrefix,
@@ -457,7 +676,8 @@ class HelperActStepConfig {
           'exchangeCatalog': exchangeCatalog.map((e) => e.toJson()).toList(),
       };
 
-  factory HelperActStepConfig.fromJson(Map<String, dynamic> json) {
+  factory HelperActStepConfig.fromJson(Map<dynamic, dynamic> rawJson) {
+    final json = _asStringMap(rawJson);
     final rawCatalog = json['exchangeCatalog'];
     return HelperActStepConfig(
       baseUrl: (json['baseUrl'] ?? 'https://dzhu.qq.com/zangyi/activity/act')
@@ -472,9 +692,7 @@ class HelperActStepConfig {
       shareTaskFallbackId: json['shareTaskFallbackId']?.toString(),
       completeTasks: json['completeTasks'] != false,
       doLottery: json['doLottery'] != false,
-      maxLotteryDraws: json['maxLotteryDraws'] is num
-          ? (json['maxLotteryDraws'] as num).toInt()
-          : 50,
+      maxLotteryDraws: _readFiniteInt(json['maxLotteryDraws']) ?? 50,
       claimCumRewards: json['claimCumRewards'] != false,
       autoExchange: json['autoExchange'] != false,
       truncateExchange: json['truncateExchange'] != false,
@@ -485,8 +703,7 @@ class HelperActStepConfig {
       actions: _readStringMap(json['actions']),
       directCompleteTaskTypes: _readStringList(json['directCompleteTaskTypes']),
       exchangeCatalog: rawCatalog is List
-          ? rawCatalog
-              .whereType<Map<String, dynamic>>()
+          ? _iterStringMaps(rawCatalog)
               .map(ExchangePriorityItem.fromJson)
               .where((e) => e.key.isNotEmpty && e.label.isNotEmpty)
               .toList()
@@ -502,6 +719,7 @@ class HttpStepConfig {
     this.headers,
     this.bodyType = 'none',
     this.bodyMap,
+    this.bodyJson,
     this.bodyRaw,
     this.referer,
   });
@@ -511,26 +729,64 @@ class HttpStepConfig {
   final Map<String, String>? headers;
   final String bodyType;
   final Map<String, String>? bodyMap;
+  final Object? bodyJson;
   final String? bodyRaw;
   final String? referer;
+
+  HttpStepConfig copyWith({
+    String? url,
+    String? method,
+    Object? headers = _unset,
+    String? bodyType,
+    Object? bodyMap = _unset,
+    Object? bodyJson = _unset,
+    Object? bodyRaw = _unset,
+    Object? referer = _unset,
+  }) =>
+      HttpStepConfig(
+        url: url ?? this.url,
+        method: method ?? this.method,
+        headers: identical(headers, _unset)
+            ? this.headers
+            : headers as Map<String, String>?,
+        bodyType: bodyType ?? this.bodyType,
+        bodyMap: identical(bodyMap, _unset)
+            ? this.bodyMap
+            : bodyMap as Map<String, String>?,
+        bodyJson: identical(bodyJson, _unset) ? this.bodyJson : bodyJson,
+        bodyRaw:
+            identical(bodyRaw, _unset) ? this.bodyRaw : bodyRaw as String?,
+        referer: identical(referer, _unset) ? this.referer : referer as String?,
+      );
 
   Map<String, dynamic> toJson() => {
         'url': url,
         'method': method,
         if (headers != null && headers!.isNotEmpty) 'headers': headers,
         'bodyType': bodyType,
-        if (bodyMap != null) 'body': bodyMap else if (bodyRaw != null) 'body': bodyRaw,
+        if (bodyJson != null)
+          'body': bodyJson
+        else if (bodyMap != null)
+          'body': bodyMap
+        else if (bodyRaw != null)
+          'body': bodyRaw,
         if (referer != null && referer!.isNotEmpty) 'referer': referer,
       };
 
-  factory HttpStepConfig.fromJson(Map<String, dynamic> json) {
+  factory HttpStepConfig.fromJson(Map<dynamic, dynamic> rawJson) {
+    final json = _asStringMap(rawJson);
+    final bodyType = (json['bodyType'] ?? 'none').toString();
+    final isJsonBody = bodyType.trim().toLowerCase() == 'json';
     final rawBody = json['body'];
     return HttpStepConfig(
       url: (json['url'] ?? '').toString(),
       method: (json['method'] ?? 'POST').toString().toUpperCase(),
       headers: _readStringMap(json['headers']),
-      bodyType: (json['bodyType'] ?? 'none').toString(),
-      bodyMap: rawBody is Map ? _readStringMap(rawBody) : null,
+      bodyType: bodyType,
+      bodyJson: isJsonBody && (rawBody is Map || rawBody is List)
+          ? _normalizeJsonNode(rawBody)
+          : null,
+      bodyMap: !isJsonBody && rawBody is Map ? _readStringMap(rawBody) : null,
       bodyRaw: rawBody is String ? rawBody : null,
       referer: json['referer']?.toString(),
     );
@@ -616,40 +872,34 @@ class ActivityStep {
         if (http != null) 'http': http!.toJson(),
       };
 
-  factory ActivityStep.fromJson(Map<String, dynamic> json) {
+  factory ActivityStep.fromJson(Map<dynamic, dynamic> rawJson) {
+    final json = _asStringMap(rawJson);
+    final amsMap = _asStringMapOrNull(json['ams']);
+    final ideMap = _asStringMapOrNull(json['ide']);
+    final ideBindMap = _asStringMapOrNull(json['ideBind']);
+    final ceibaMap = _asStringMapOrNull(json['ceiba']);
+    final chronicleMap = _asStringMapOrNull(json['chronicle']);
+    final helperActMap = _asStringMapOrNull(json['helperAct']);
+    final httpMap = _asStringMapOrNull(json['http']);
     return ActivityStep(
       id: (json['id'] ?? '').toString(),
       name: (json['name'] ?? '').toString(),
       enabled: json['enabled'] != false,
       kind: StepKind.fromWire((json['kind'] ?? 'http').toString()),
-      delayMs: json['delayMs'] is num ? (json['delayMs'] as num).toInt() : null,
-      maxRetries:
-          json['maxRetries'] is num ? (json['maxRetries'] as num).toInt() : null,
-      ams: json['ams'] is Map<String, dynamic>
-          ? AmsStepConfig.fromJson(json['ams'] as Map<String, dynamic>)
+      delayMs: _readFiniteInt(json['delayMs']),
+      maxRetries: _readFiniteInt(json['maxRetries']),
+      ams: amsMap != null ? AmsStepConfig.fromJson(amsMap) : null,
+      ide: ideMap != null ? IdeStepConfig.fromJson(ideMap) : null,
+      ideBind:
+          ideBindMap != null ? IdeBindStepConfig.fromJson(ideBindMap) : null,
+      ceiba: ceibaMap != null ? CeibaStepConfig.fromJson(ceibaMap) : null,
+      chronicle: chronicleMap != null
+          ? ChronicleStepConfig.fromJson(chronicleMap)
           : null,
-      ide: json['ide'] is Map<String, dynamic>
-          ? IdeStepConfig.fromJson(json['ide'] as Map<String, dynamic>)
+      helperAct: helperActMap != null
+          ? HelperActStepConfig.fromJson(helperActMap)
           : null,
-      ideBind: json['ideBind'] is Map<String, dynamic>
-          ? IdeBindStepConfig.fromJson(json['ideBind'] as Map<String, dynamic>)
-          : null,
-      ceiba: json['ceiba'] is Map<String, dynamic>
-          ? CeibaStepConfig.fromJson(json['ceiba'] as Map<String, dynamic>)
-          : null,
-      chronicle: json['chronicle'] is Map<String, dynamic>
-          ? ChronicleStepConfig.fromJson(
-              json['chronicle'] as Map<String, dynamic>,
-            )
-          : null,
-      helperAct: json['helperAct'] is Map<String, dynamic>
-          ? HelperActStepConfig.fromJson(
-              json['helperAct'] as Map<String, dynamic>,
-            )
-          : null,
-      http: json['http'] is Map<String, dynamic>
-          ? HttpStepConfig.fromJson(json['http'] as Map<String, dynamic>)
-          : null,
+      http: httpMap != null ? HttpStepConfig.fromJson(httpMap) : null,
     );
   }
 }
@@ -941,7 +1191,8 @@ class ActivityConfig {
         'steps': steps.map((s) => s.toJson()).toList(),
       };
 
-  factory ActivityConfig.fromJson(Map<String, dynamic> json) {
+  factory ActivityConfig.fromJson(Map<dynamic, dynamic> rawJson) {
+    final json = _asStringMap(rawJson);
     final rawSteps = json['steps'];
     return ActivityConfig(
       id: (json['id'] ?? '').toString(),
@@ -952,13 +1203,12 @@ class ActivityConfig {
       enabled: json['enabled'] != false,
       isTemplate: json['isTemplate'] == true,
       expiresAt: normalizeActivityExpiresAt(json['expiresAt']?.toString()),
-      createdAt: (json['createdAt'] ?? DateTime.now().toIso8601String()).toString(),
-      updatedAt: (json['updatedAt'] ?? DateTime.now().toIso8601String()).toString(),
+      createdAt:
+          (json['createdAt'] ?? DateTime.now().toIso8601String()).toString(),
+      updatedAt:
+          (json['updatedAt'] ?? DateTime.now().toIso8601String()).toString(),
       steps: rawSteps is List
-          ? rawSteps
-              .whereType<Map<String, dynamic>>()
-              .map(ActivityStep.fromJson)
-              .toList()
+          ? _iterStringMaps(rawSteps).map(ActivityStep.fromJson).toList()
           : const [],
     );
   }
@@ -1013,10 +1263,11 @@ class CapturedRequest {
 /// Validates a raw activity JSON step map and throws [FormatException] with an
 /// actionable Chinese diagnostic message when invalid.
 void validateActivityStepJson(
-  Map<String, dynamic> rawStep, {
+  Map<dynamic, dynamic> rawStepInput, {
   required String activityName,
   required int stepIndex,
 }) {
+  final rawStep = _asStringMap(rawStepInput);
   final stepId = (rawStep['id'] ?? '').toString().trim();
   final stepName = (rawStep['name'] ?? '').toString().trim();
   final label = stepName.isNotEmpty ? '「$stepName」' : '第 ${stepIndex + 1} 步';
@@ -1033,12 +1284,14 @@ void validateActivityStepJson(
   }
 
   final delayMs = rawStep['delayMs'];
-  if (delayMs != null && (delayMs is! num || delayMs < 0)) {
+  if (delayMs != null && (!_isFiniteInt(delayMs) || (delayMs as int) < 0)) {
     throw FormatException('活动「$activityName」的步骤$label delayMs 必须为非负整数');
   }
   final maxRetries = rawStep['maxRetries'];
   if (maxRetries != null &&
-      (maxRetries is! num || maxRetries < 0 || maxRetries > 10)) {
+      (!_isFiniteInt(maxRetries) ||
+          (maxRetries as int) < 0 ||
+          maxRetries > 10)) {
     throw FormatException('活动「$activityName」的步骤$label maxRetries 必须在 0~10 之间');
   }
 

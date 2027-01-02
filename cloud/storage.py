@@ -262,6 +262,10 @@ def validate_schedule_times(raw_times: Any) -> list[str]:
     return sorted(normalized)
 
 
+def _is_valid_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 def validate_activity_step(
     raw_step: Any,
     *,
@@ -283,13 +287,12 @@ def validate_activity_step(
         raise ValueError(f'活动「{activity_name}」的步骤{label}包含未知类型 "{raw_kind}"')
 
     delay_ms = raw_step.get("delayMs")
-    if delay_ms is not None and (isinstance(delay_ms, bool) or not isinstance(delay_ms, (int, float)) or delay_ms < 0):
-        raise ValueError(f"活动「{activity_name}」的步骤{label} delayMs 必须为非负数字")
+    if delay_ms is not None and (not _is_valid_int(delay_ms) or delay_ms < 0):
+        raise ValueError(f"活动「{activity_name}」的步骤{label} delayMs 必须为非负整数")
 
     max_retries = raw_step.get("maxRetries")
     if max_retries is not None and (
-        isinstance(max_retries, bool)
-        or not isinstance(max_retries, (int, float))
+        not _is_valid_int(max_retries)
         or max_retries < 0
         or max_retries > 10
     ):

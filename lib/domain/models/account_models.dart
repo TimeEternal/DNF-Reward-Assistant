@@ -55,7 +55,12 @@ class DnfHelperCredentials {
       'accessToken': accessToken,
   };
 
-  factory DnfHelperCredentials.fromJson(Map<String, dynamic> json) {
+  factory DnfHelperCredentials.fromJson(Map<dynamic, dynamic> rawJson) {
+    final json = rawJson is Map<String, dynamic>
+        ? rawJson
+        : <String, dynamic>{
+            for (final e in rawJson.entries) e.key.toString(): e.value,
+          };
     return DnfHelperCredentials(
       userId: (json['userId'] ?? '').toString(),
       token: (json['token'] ?? '').toString(),
@@ -178,7 +183,12 @@ class AccountProfile {
       },
   };
 
-  factory AccountProfile.fromJson(Map<String, dynamic> json) {
+  factory AccountProfile.fromJson(Map<dynamic, dynamic> rawJson) {
+    final json = rawJson is Map<String, dynamic>
+        ? rawJson
+        : <String, dynamic>{
+            for (final e in rawJson.entries) e.key.toString(): e.value,
+          };
     final helperJson = json['helperAuth'];
     final rawPriorities = json['exchangePriorities'];
     final priorities = <String, List<ExchangePriorityPref>>{};
@@ -187,7 +197,7 @@ class AccountProfile {
         final list = entry.value;
         if (list is List) {
           final parsed = list
-              .whereType<Map<String, dynamic>>()
+              .whereType<Map<dynamic, dynamic>>()
               .map(ExchangePriorityPref.fromJson)
               .where((e) => e.key.isNotEmpty)
               .toList();
@@ -210,7 +220,7 @@ class AccountProfile {
       roleId: (json['roleId'] ?? '').toString(),
       roleName: (json['roleName'] ?? '').toString(),
       lastLoginAt: json['lastLoginAt']?.toString(),
-      helperAuth: helperJson is Map<String, dynamic>
+      helperAuth: helperJson is Map
           ? DnfHelperCredentials.fromJson(helperJson)
           : null,
       helperIdentity: json['helperIdentity']?.toString(),

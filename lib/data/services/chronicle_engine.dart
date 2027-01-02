@@ -61,9 +61,6 @@ String signChronicleRequest(
   return base64Encode(digest.bytes);
 }
 
-String buildClsqVerifyHeader(String token, String uin, String userId) =>
-    buildHelperClsqVerifyHeader(token, uin, userId);
-
 /// Extract a valid circle ID (`cleId` / `cirId`) from `/circle/getrecocirclelist` or `/circle/getgamecircle`.
 /// Official API returns `data` as a JSON array directly (with `cleId`), while older mocks may nest `data.list`.
 String? extractCircleIdFromPayload(dynamic payload) {

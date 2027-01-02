@@ -857,6 +857,17 @@ class CloudGrillOptimizationTests(unittest.IsolatedAsyncioTestCase):
             {"id": "s1", "name": "坏URL", "kind": "http", "http": {"url": "ftp://bad.host/x"}},
             {"id": "s1", "name": "负延迟", "kind": "chronicle", "delayMs": -1},
             {"id": "s1", "name": "重试超限", "kind": "chronicle", "maxRetries": 20},
+            {"id": "s1", "name": "NaN延迟", "kind": "chronicle", "delayMs": float("nan")},
+            {"id": "s1", "name": "Inf延迟", "kind": "chronicle", "delayMs": float("inf")},
+            {"id": "s1", "name": "NegInf延迟", "kind": "chronicle", "delayMs": float("-inf")},
+            {"id": "s1", "name": "小数延迟", "kind": "chronicle", "delayMs": 10.5},
+            {"id": "s1", "name": "浮点延迟", "kind": "chronicle", "delayMs": 10.0},
+            {"id": "s1", "name": "布尔延迟", "kind": "chronicle", "delayMs": True},
+            {"id": "s1", "name": "NaN重试", "kind": "chronicle", "maxRetries": float("nan")},
+            {"id": "s1", "name": "Inf重试", "kind": "chronicle", "maxRetries": float("inf")},
+            {"id": "s1", "name": "小数重试", "kind": "chronicle", "maxRetries": 1.5},
+            {"id": "s1", "name": "布尔重试", "kind": "chronicle", "maxRetries": False},
+            {"id": "s1", "name": "负重试", "kind": "chronicle", "maxRetries": -1},
         ):
             with self.assertRaises(ValueError):
                 validate_activity_step(bad_step, activity_name="测试", step_index=0)
@@ -944,6 +955,80 @@ class CloudGrillOptimizationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(patch_req["method"], "PATCH")
         self.assertIn("g_tk=2090756197", patch_req["url"])
         self.assertEqual(patch_req["body"], '{"role":"888","area":"浙江一区"}')
+
+        for verb in ("POST", "PUT", "PATCH"):
+            structured_req = build_step_request(
+                account=account,
+                activity=act,
+                step={
+                    "id": f"h-json-{verb}",
+                    "name": "结构化JSON",
+                    "kind": "http",
+                    "http": {
+                        "url": "https://dnf.qq.com/api/json-claim",
+                        "method": verb,
+                        "bodyType": "json",
+                        "headers": {"X-OpenId": "{{openid}}"},
+                        "body": {
+                            "areaNum": 11,
+                            "ratio": 1.5,
+                            "active": True,
+                            "dryRun": False,
+                            "nullable": None,
+                            "roleLabel": "{{areaName}}-{{roleName}}",
+                            "nested": {
+                                "roleId": "{{roleId}}",
+                                "count": 3,
+                                "tags": [100, True, "{{uin}}", {"token": "{{access_token}}"}],
+                            },
+                        },
+                    },
+                },
+                cookie_jar=jar,
+            )
+            self.assertEqual(structured_req["method"], verb)
+            self.assertEqual(structured_req["headers"]["X-OpenId"], "OID77")
+            self.assertEqual(
+                structured_req["headers"]["Content-Type"],
+                "application/json; charset=UTF-8",
+            )
+            self.assertEqual(
+                json.loads(structured_req["body"]),
+                {
+                    "areaNum": 11,
+                    "ratio": 1.5,
+                    "active": True,
+                    "dryRun": False,
+                    "nullable": None,
+                    "roleLabel": "浙江一区-剑魂",
+                    "nested": {
+                        "roleId": "888",
+                        "count": 3,
+                        "tags": [100, True, "10001", {"token": "AT77"}],
+                    },
+                },
+            )
+
+        arr_req = build_step_request(
+            account=account,
+            activity=act,
+            step={
+                "id": "h-json-arr",
+                "name": "数组JSON",
+                "kind": "http",
+                "http": {
+                    "url": "https://dnf.qq.com/api/batch",
+                    "method": "POST",
+                    "bodyType": "json",
+                    "body": [{"role": "{{roleId}}", "qty": 2, "ok": True}],
+                },
+            },
+            cookie_jar=jar,
+        )
+        self.assertEqual(
+            json.loads(arr_req["body"]),
+            [{"role": "888", "qty": 2, "ok": True}],
+        )
 
         parsed = parse_tencent_api_response(
             '{"flowRet":{"iRet":"0","sMsg":"ok"},"modRet":{"iRet":"0","sMsg":"ok","sPackageName":"契约×3"}}',

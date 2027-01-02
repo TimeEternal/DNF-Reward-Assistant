@@ -9,6 +9,7 @@ import gzip
 import hashlib
 import hmac
 import json
+import math
 import random
 import re
 import time
@@ -291,8 +292,10 @@ def interpolate_template(text: str, variables: dict[str, str]) -> str:
 def _as_int(value: Any) -> Optional[int]:
     if isinstance(value, bool):
         return None
-    if isinstance(value, (int, float)):
-        return int(value)
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value) if math.isfinite(value) else None
     if isinstance(value, str):
         try:
             return int(value.strip())
@@ -1338,7 +1341,7 @@ def _build_http_request(
     method = str(cfg.get("method") or "POST").upper()
     body: Optional[str] = None
     if method in ("POST", "PUT", "PATCH"):
-        body_type = str(cfg.get("bodyType") or "none")
+        body_type = str(cfg.get("bodyType") or "none").strip().lower()
         raw_body = cfg.get("body")
         if body_type == "form" and isinstance(raw_body, dict):
             form = {str(k): interpolate_template(str(v), vars_map) for k, v in raw_body.items()}
@@ -1347,7 +1350,7 @@ def _build_http_request(
         elif body_type == "json":
             if isinstance(raw_body, str):
                 body = interpolate_template(raw_body, vars_map)
-            elif isinstance(raw_body, dict):
+            elif isinstance(raw_body, (dict, list)):
                 body = json.dumps(
                     _interpolate_dynamic(raw_body, vars_map),
                     ensure_ascii=False,

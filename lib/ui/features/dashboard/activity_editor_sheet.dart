@@ -531,118 +531,186 @@ class _StepEditDialogState extends State<_StepEditDialog> {
   }
 
   void _submit() {
+    final init = widget.initial;
+    final sameKind = init != null && init.kind == _kind;
     final name = _nameCtrl.text.trim().isEmpty
         ? '${_kind.displayLabel} 步骤'
         : _nameCtrl.text.trim();
-    final id = widget.initial?.id ?? _uuid.v4();
+    final id = init?.id ?? _uuid.v4();
+    final enabled = init?.enabled ?? true;
+    final delayMs = init?.delayMs;
+    final maxRetries = init?.maxRetries;
+    final endpointText = _endpointCtrl.text.trim();
+    final f1 = _f1Ctrl.text.trim();
+    final f2 = _f2Ctrl.text.trim();
+    final f3 = _f3Ctrl.text.trim();
+
     final step = switch (_kind) {
       StepKind.ams => ActivityStep(
           id: id,
           name: name,
+          enabled: enabled,
+          delayMs: delayMs,
+          maxRetries: maxRetries,
           kind: StepKind.ams,
-          ams: AmsStepConfig(
-            endpoint: _endpointCtrl.text.trim().isEmpty
-                ? null
-                : _endpointCtrl.text.trim(),
-            sServiceType:
-                _f3Ctrl.text.trim().isEmpty ? 'dnf' : _f3Ctrl.text.trim(),
-            iActivityId: _f1Ctrl.text.trim(),
-            iFlowId: _f2Ctrl.text.trim(),
-          ),
+          ams: ((sameKind ? init.ams : null) ??
+                  const AmsStepConfig(
+                    sServiceType: 'dnf',
+                    iActivityId: '',
+                    iFlowId: '',
+                  ))
+              .copyWith(
+                endpoint: endpointText.isEmpty ? null : endpointText,
+                sServiceType: f3.isEmpty ? 'dnf' : f3,
+                iActivityId: f1,
+                iFlowId: f2,
+              ),
         ),
       StepKind.ide => ActivityStep(
           id: id,
           name: name,
+          enabled: enabled,
+          delayMs: delayMs,
+          maxRetries: maxRetries,
           kind: StepKind.ide,
-          ide: IdeStepConfig(
-            endpoint: _endpointCtrl.text.trim().isEmpty
-                ? kDefaultIdeBindEndpoint
-                : _endpointCtrl.text.trim(),
-            iChartId: _f1Ctrl.text.trim(),
-            iSubChartId: _f3Ctrl.text.trim().isEmpty
-                ? _f1Ctrl.text.trim()
-                : _f3Ctrl.text.trim(),
-            sIdeToken: _f2Ctrl.text.trim(),
-          ),
+          ide: ((sameKind ? init.ide : null) ??
+                  const IdeStepConfig(iChartId: '', sIdeToken: ''))
+              .copyWith(
+                endpoint: endpointText.isEmpty
+                    ? kDefaultIdeBindEndpoint
+                    : endpointText,
+                iChartId: f1,
+                iSubChartId: f3.isEmpty ? f1 : f3,
+                sIdeToken: f2,
+              ),
         ),
       StepKind.ideBind => () {
-          final commitParts = _f3Ctrl.text.trim().split(':');
+          final commitParts = f3.split(':');
           return ActivityStep(
             id: id,
             name: name,
+            enabled: enabled,
+            delayMs: delayMs,
+            maxRetries: maxRetries,
             kind: StepKind.ideBind,
-            ideBind: IdeBindStepConfig(
-              endpoint: _endpointCtrl.text.trim().isEmpty
-                  ? kDefaultIdeBindEndpoint
-                  : _endpointCtrl.text.trim(),
-              queryChartId: _f1Ctrl.text.trim(),
-              queryToken: _f2Ctrl.text.trim(),
-              commitChartId: commitParts.isNotEmpty ? commitParts.first : '',
-              commitToken: commitParts.length > 1 ? commitParts[1] : '',
-            ),
+            ideBind: ((sameKind ? init.ideBind : null) ??
+                    const IdeBindStepConfig(
+                      queryChartId: '',
+                      queryToken: '',
+                      commitChartId: '',
+                      commitToken: '',
+                    ))
+                .copyWith(
+                  endpoint: endpointText.isEmpty
+                      ? kDefaultIdeBindEndpoint
+                      : endpointText,
+                  queryChartId: f1,
+                  queryToken: f2,
+                  commitChartId:
+                      commitParts.isNotEmpty ? commitParts.first : '',
+                  commitToken: commitParts.length > 1 ? commitParts[1] : '',
+                ),
           );
         }(),
       StepKind.ceiba => ActivityStep(
           id: id,
           name: name,
+          enabled: enabled,
+          delayMs: delayMs,
+          maxRetries: maxRetries,
           kind: StepKind.ceiba,
-          ceiba: CeibaStepConfig(
-            endpoint: _endpointCtrl.text.trim().isEmpty
-                ? null
-                : _endpointCtrl.text.trim(),
-            bizId: _f1Ctrl.text.trim().isEmpty ? 'tgclub' : _f1Ctrl.text.trim(),
-            actId: _f2Ctrl.text.trim(),
-            flowId: _f3Ctrl.text.trim(),
-          ),
+          ceiba: ((sameKind ? init.ceiba : null) ??
+                  const CeibaStepConfig(
+                    bizId: 'tgclub',
+                    actId: '',
+                    flowId: '',
+                  ))
+              .copyWith(
+                endpoint: endpointText.isEmpty ? null : endpointText,
+                bizId: f1.isEmpty ? 'tgclub' : f1,
+                actId: f2,
+                flowId: f3,
+              ),
         ),
       StepKind.helperAct => ActivityStep(
           id: id,
           name: name,
+          enabled: enabled,
+          delayMs: delayMs,
+          maxRetries: maxRetries,
           kind: StepKind.helperAct,
-          helperAct: HelperActStepConfig(
-            baseUrl: _endpointCtrl.text.trim().isEmpty
-                ? kDefaultHelperActEndpoint
-                : _endpointCtrl.text.trim(),
-            activityId: _f1Ctrl.text.trim(),
-            routePrefix: _f2Ctrl.text.trim().isEmpty
-                ? 'treasure'
-                : _f2Ctrl.text.trim(),
-            source: _f3Ctrl.text.trim().isEmpty ? 'dz' : _f3Ctrl.text.trim(),
-            referer: widget.initial?.helperAct?.referer,
-            topicId: widget.initial?.helperAct?.topicId,
-            shareTaskFallbackId: widget.initial?.helperAct?.shareTaskFallbackId,
-            completeTasks: widget.initial?.helperAct?.completeTasks ?? true,
-            doLottery: widget.initial?.helperAct?.doLottery ?? true,
-            maxLotteryDraws: widget.initial?.helperAct?.maxLotteryDraws ?? 50,
-            claimCumRewards: widget.initial?.helperAct?.claimCumRewards ?? true,
-            autoExchange: widget.initial?.helperAct?.autoExchange ?? true,
-            truncateExchange:
-                widget.initial?.helperAct?.truncateExchange ?? true,
-            currencyName: widget.initial?.helperAct?.currencyName ?? '灵石',
-            exchangeCatalog:
-                widget.initial?.helperAct?.exchangeCatalog ?? const [],
-          ),
+          helperAct: ((sameKind ? init.helperAct : null) ??
+                  const HelperActStepConfig(activityId: ''))
+              .copyWith(
+                baseUrl: endpointText.isEmpty
+                    ? kDefaultHelperActEndpoint
+                    : endpointText,
+                activityId: f1,
+                routePrefix: f2.isEmpty ? 'treasure' : f2,
+                source: f3.isEmpty ? 'dz' : f3,
+              ),
         ),
       StepKind.chronicle => ActivityStep(
           id: id,
           name: name,
+          enabled: enabled,
+          delayMs: delayMs,
+          maxRetries: maxRetries,
           kind: StepKind.chronicle,
-          chronicle: const ChronicleStepConfig(),
+          chronicle:
+              (sameKind ? init.chronicle : null) ?? const ChronicleStepConfig(),
         ),
-      StepKind.http => ActivityStep(
-          id: id,
-          name: name,
-          kind: StepKind.http,
-          http: HttpStepConfig(
-            url: _f1Ctrl.text.trim(),
-            method: _f2Ctrl.text.trim().isEmpty
-                ? 'POST'
-                : _f2Ctrl.text.trim().toUpperCase(),
-            bodyType: _f3Ctrl.text.trim().isEmpty ? 'none' : 'raw',
-            bodyRaw:
-                _f3Ctrl.text.trim().isEmpty ? null : _f3Ctrl.text.trim(),
-          ),
-        ),
+      StepKind.http => () {
+          final baseHttp = sameKind ? init.http : null;
+          final resolvedMethod = f2.isEmpty ? 'POST' : f2.toUpperCase();
+          final HttpStepConfig nextHttp;
+          if (baseHttp == null) {
+            nextHttp = HttpStepConfig(
+              url: f1,
+              method: resolvedMethod,
+              bodyType: f3.isEmpty ? 'none' : 'raw',
+              bodyRaw: f3.isEmpty ? null : f3,
+            );
+          } else if (f3.isNotEmpty) {
+            final preservedBodyType =
+                baseHttp.bodyType.trim().toLowerCase() == 'json'
+                    ? baseHttp.bodyType
+                    : 'raw';
+            nextHttp = baseHttp.copyWith(
+              url: f1,
+              method: resolvedMethod,
+              bodyType: preservedBodyType,
+              bodyRaw: f3,
+              bodyMap: null,
+              bodyJson: null,
+            );
+          } else if (baseHttp.bodyRaw != null) {
+            // User explicitly cleared an existing raw/string body in the form.
+            nextHttp = baseHttp.copyWith(
+              url: f1,
+              method: resolvedMethod,
+              bodyType: 'none',
+              bodyRaw: null,
+              bodyMap: null,
+              bodyJson: null,
+            );
+          } else {
+            // Preserve structured form/json body (bodyMap / bodyJson / bodyType) + headers/referer.
+            nextHttp = baseHttp.copyWith(
+              url: f1,
+              method: resolvedMethod,
+            );
+          }
+          return ActivityStep(
+            id: id,
+            name: name,
+            enabled: enabled,
+            delayMs: delayMs,
+            maxRetries: maxRetries,
+            kind: StepKind.http,
+            http: nextHttp,
+          );
+        }(),
     };
     Navigator.of(context).pop(step);
   }

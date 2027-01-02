@@ -428,7 +428,7 @@ class AuthService {
           'Origin': 'https://dzhu.qq.com',
           'Referer': 'https://dzhu.qq.com/',
           'User-Agent': kChronicleWebViewUa,
-          'Clsq-Verify': buildClsqVerifyHeader(token, uin, userId),
+          'Clsq-Verify': buildHelperClsqVerifyHeader(token, uin, userId),
           'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
         },
         body: body,

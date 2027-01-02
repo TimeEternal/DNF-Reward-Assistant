@@ -72,23 +72,30 @@ class StepExecutionResult {
         'timestamp': timestamp,
       };
 
-  factory StepExecutionResult.fromJson(Map<String, dynamic> json) =>
-      StepExecutionResult(
-        stepId: (json['stepId'] ?? '').toString(),
-        stepName: (json['stepName'] ?? '').toString(),
-        activityId: (json['activityId'] ?? '').toString(),
-        activityName: (json['activityName'] ?? '').toString(),
-        outcome: StepOutcome.fromWire((json['outcome'] ?? 'error').toString()),
-        retCode: json['retCode']?.toString(),
-        message: (json['message'] ?? '').toString(),
-        rewards: (json['rewards'] is List)
-            ? (json['rewards'] as List).map((e) => e.toString()).toList()
-            : const [],
-        rawPreview: (json['rawPreview'] ?? '').toString(),
-        durationMs:
-            json['durationMs'] is num ? (json['durationMs'] as num).toInt() : 0,
-        timestamp: (json['timestamp'] ?? '').toString(),
-      );
+  factory StepExecutionResult.fromJson(Map<dynamic, dynamic> rawJson) {
+    final json = rawJson is Map<String, dynamic>
+        ? rawJson
+        : <String, dynamic>{
+            for (final e in rawJson.entries) e.key.toString(): e.value,
+          };
+    final rawDuration = json['durationMs'];
+    return StepExecutionResult(
+      stepId: (json['stepId'] ?? '').toString(),
+      stepName: (json['stepName'] ?? '').toString(),
+      activityId: (json['activityId'] ?? '').toString(),
+      activityName: (json['activityName'] ?? '').toString(),
+      outcome: StepOutcome.fromWire((json['outcome'] ?? 'error').toString()),
+      retCode: json['retCode']?.toString(),
+      message: (json['message'] ?? '').toString(),
+      rewards: (json['rewards'] is List)
+          ? (json['rewards'] as List).map((e) => e.toString()).toList()
+          : const [],
+      rawPreview: (json['rawPreview'] ?? '').toString(),
+      durationMs:
+          rawDuration is num && rawDuration.isFinite ? rawDuration.toInt() : 0,
+      timestamp: (json['timestamp'] ?? '').toString(),
+    );
+  }
 }
 
 class RunSummary {
@@ -150,35 +157,35 @@ class RunSummary {
         'results': results.map((r) => r.toJson()).toList(),
       };
 
-  factory RunSummary.fromJson(Map<String, dynamic> json) => RunSummary(
-        runId: (json['runId'] ?? '').toString(),
-        startedAt: (json['startedAt'] ?? '').toString(),
-        finishedAt: (json['finishedAt'] ?? '').toString(),
-        accountUin: json['accountUin']?.toString(),
-        totalSteps:
-            json['totalSteps'] is num ? (json['totalSteps'] as num).toInt() : 0,
-        successCount: json['successCount'] is num
-            ? (json['successCount'] as num).toInt()
-            : 0,
-        alreadyClaimedCount: json['alreadyClaimedCount'] is num
-            ? (json['alreadyClaimedCount'] as num).toInt()
-            : 0,
-        notQualifiedCount: json['notQualifiedCount'] is num
-            ? (json['notQualifiedCount'] as num).toInt()
-            : 0,
-        errorCount:
-            json['errorCount'] is num ? (json['errorCount'] as num).toInt() : 0,
-        authExpired: json['authExpired'] == true,
-        rewards: json['rewards'] is List
-            ? (json['rewards'] as List).map((e) => e.toString()).toList()
-            : const [],
-        results: json['results'] is List
-            ? (json['results'] as List)
-                .whereType<Map<String, dynamic>>()
-                .map(StepExecutionResult.fromJson)
-                .toList()
-            : const [],
-      );
+  factory RunSummary.fromJson(Map<dynamic, dynamic> rawJson) {
+    final json = rawJson is Map<String, dynamic>
+        ? rawJson
+        : <String, dynamic>{
+            for (final e in rawJson.entries) e.key.toString(): e.value,
+          };
+    int readCount(Object? v) => v is num && v.isFinite ? v.toInt() : 0;
+    return RunSummary(
+      runId: (json['runId'] ?? '').toString(),
+      startedAt: (json['startedAt'] ?? '').toString(),
+      finishedAt: (json['finishedAt'] ?? '').toString(),
+      accountUin: json['accountUin']?.toString(),
+      totalSteps: readCount(json['totalSteps']),
+      successCount: readCount(json['successCount']),
+      alreadyClaimedCount: readCount(json['alreadyClaimedCount']),
+      notQualifiedCount: readCount(json['notQualifiedCount']),
+      errorCount: readCount(json['errorCount']),
+      authExpired: json['authExpired'] == true,
+      rewards: json['rewards'] is List
+          ? (json['rewards'] as List).map((e) => e.toString()).toList()
+          : const [],
+      results: json['results'] is List
+          ? (json['results'] as List)
+              .whereType<Map<dynamic, dynamic>>()
+              .map(StepExecutionResult.fromJson)
+              .toList()
+          : const [],
+    );
+  }
 }
 
 enum RunLogLevel { info, success, warn, error }
