@@ -56,6 +56,7 @@ Future<RunSummary> runActivitiesBatch({
   SleepFn? sleep,
   CancelToken? cancelToken,
   DateTime? now,
+  Map<StepKind, ActivityStepHandler>? stepHandlers,
 }) async {
   final currentNow = now ?? DateTime.now();
   final runId = _uuid.v4();
@@ -167,6 +168,15 @@ Future<RunSummary> runActivitiesBatch({
           }
         }
 
+        void emitSubLog(RunLogLevel level, String message) {
+          emit(
+            level: level,
+            activityName: activity.name,
+            stepName: step.name,
+            message: message,
+          );
+        }
+
         var res = await executeActivityStep(
           account: activeAccount,
           activity: activity,
@@ -175,17 +185,10 @@ Future<RunSummary> runActivitiesBatch({
           cookieResolver: cookieResolver,
           roleProvider: roleProvider,
           sleep: delay,
-          onSubLog: (level, message) {
-            emit(
-              level: level,
-              activityName: activity.name,
-              stepName: step.name,
-              message: message,
-            );
-          },
+          stepHandlers: stepHandlers,
+          onSubLog: emitSubLog,
         );
-        if ((step.kind == StepKind.chronicle ||
-                step.kind == StepKind.helperAct) &&
+        if (step.kind.usesHelperAuth &&
             res.outcome == StepOutcome.authExpired &&
             !helperRefreshed &&
             onRefreshHelperAuth != null) {
@@ -213,14 +216,8 @@ Future<RunSummary> runActivitiesBatch({
               cookieResolver: cookieResolver,
               roleProvider: roleProvider,
               sleep: delay,
-              onSubLog: (level, message) {
-                emit(
-                  level: level,
-                  activityName: activity.name,
-                  stepName: step.name,
-                  message: message,
-                );
-              },
+              stepHandlers: stepHandlers,
+              onSubLog: emitSubLog,
             );
           }
         }
@@ -247,9 +244,7 @@ Future<RunSummary> runActivitiesBatch({
         );
 
         if (finalResult.outcome == StepOutcome.authExpired) {
-          final isLegacyDaoju = activity.id == 'live-dnf-daoju-judou' ||
-              (step.kind == StepKind.ams &&
-                  step.ams?.sServiceType.toLowerCase() == 'djc');
+          final isLegacyDaoju = isLegacyDaojuStep(activity, step);
           if (!isLegacyDaoju) {
             authExpired = true;
           }

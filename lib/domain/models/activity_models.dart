@@ -27,16 +27,29 @@ enum StepKind {
         StepKind.http => 'HTTP',
       };
 
-  static StepKind fromWire(String raw) => switch (raw.toLowerCase()) {
+  static StepKind? tryFromWire(String raw) => switch (raw.trim().toLowerCase()) {
         'ams' => StepKind.ams,
         'ide' => StepKind.ide,
-        'ide_bind' => StepKind.ideBind,
+        'ide_bind' || 'idebind' => StepKind.ideBind,
         'ceiba' => StepKind.ceiba,
         'chronicle' => StepKind.chronicle,
-        'helper_act' => StepKind.helperAct,
-        _ => StepKind.http,
+        'helper_act' || 'helperact' => StepKind.helperAct,
+        'http' => StepKind.http,
+        _ => null,
       };
+
+  static StepKind fromWire(String raw) => tryFromWire(raw) ?? StepKind.http;
+
+  bool get usesHelperAuth =>
+      this == StepKind.chronicle || this == StepKind.helperAct;
 }
+
+const String kLegacyDaojuActivityId = 'live-dnf-daoju-judou';
+
+bool isLegacyDaojuStep(ActivityConfig activity, ActivityStep step) =>
+    activity.id == kLegacyDaojuActivityId ||
+    (step.kind == StepKind.ams &&
+        step.ams?.sServiceType.toLowerCase() == 'djc');
 
 Map<String, String>? _readStringMap(dynamic raw) {
   if (raw is! Map) return null;
@@ -348,6 +361,15 @@ List<ExchangePriorityItem> resolveOrderedExchangeCatalog(
   return List.unmodifiable(ordered);
 }
 
+List<String>? _readStringList(dynamic raw) {
+  if (raw is! List) return null;
+  final out = raw
+      .map((e) => e?.toString().trim() ?? '')
+      .where((s) => s.isNotEmpty)
+      .toList(growable: false);
+  return out.isEmpty ? null : out;
+}
+
 class HelperActStepConfig {
   const HelperActStepConfig({
     this.baseUrl = 'https://dzhu.qq.com/zangyi/activity/act',
@@ -366,6 +388,11 @@ class HelperActStepConfig {
     this.autoExchange = true,
     this.truncateExchange = true,
     this.currencyName = '灵石',
+    this.currencyField,
+    this.remainTimesField,
+    this.extraParams,
+    this.actions,
+    this.directCompleteTaskTypes,
     this.exchangeCatalog = const [],
   });
 
@@ -385,7 +412,18 @@ class HelperActStepConfig {
   final bool autoExchange;
   final bool truncateExchange;
   final String currencyName;
+  final String? currencyField;
+  final String? remainTimesField;
+  final Map<String, String>? extraParams;
+  final Map<String, String>? actions;
+  final List<String>? directCompleteTaskTypes;
   final List<ExchangePriorityItem> exchangeCatalog;
+
+  String resolveAction(String key, [String? fallback]) {
+    final custom = actions?[key]?.trim();
+    if (custom != null && custom.isNotEmpty) return custom;
+    return fallback ?? key;
+  }
 
   Map<String, dynamic> toJson() => {
         'baseUrl': baseUrl,
@@ -405,6 +443,16 @@ class HelperActStepConfig {
         'autoExchange': autoExchange,
         'truncateExchange': truncateExchange,
         'currencyName': currencyName,
+        if (currencyField != null && currencyField!.isNotEmpty)
+          'currencyField': currencyField,
+        if (remainTimesField != null && remainTimesField!.isNotEmpty)
+          'remainTimesField': remainTimesField,
+        if (extraParams != null && extraParams!.isNotEmpty)
+          'extraParams': extraParams,
+        if (actions != null && actions!.isNotEmpty) 'actions': actions,
+        if (directCompleteTaskTypes != null &&
+            directCompleteTaskTypes!.isNotEmpty)
+          'directCompleteTaskTypes': directCompleteTaskTypes,
         if (exchangeCatalog.isNotEmpty)
           'exchangeCatalog': exchangeCatalog.map((e) => e.toJson()).toList(),
       };
@@ -431,6 +479,11 @@ class HelperActStepConfig {
       autoExchange: json['autoExchange'] != false,
       truncateExchange: json['truncateExchange'] != false,
       currencyName: (json['currencyName'] ?? '灵石').toString(),
+      currencyField: json['currencyField']?.toString().trim(),
+      remainTimesField: json['remainTimesField']?.toString().trim(),
+      extraParams: _readStringMap(json['extraParams']),
+      actions: _readStringMap(json['actions']),
+      directCompleteTaskTypes: _readStringList(json['directCompleteTaskTypes']),
       exchangeCatalog: rawCatalog is List
           ? rawCatalog
               .whereType<Map<String, dynamic>>()
@@ -620,55 +673,68 @@ bool _isValidCalendarDate(int year, int month, int day) {
   return probe.year == year && probe.month == month && probe.day == day;
 }
 
+const int _maxExpiryCacheEntries = 256;
+final Map<String, String?> _normalizedExpiryCache = <String, String?>{};
+final Map<String, DateTime?> _parsedExpiryUtcCache = <String, DateTime?>{};
+
 /// Normalizes an activity expiration string (`YYYY-MM-DD` or ISO-8601 datetime).
 /// Returns `null` when empty, or `null` when unparseable.
 String? normalizeActivityExpiresAt(String? raw) {
   final text = raw?.trim() ?? '';
   if (text.isEmpty) return null;
+  if (_normalizedExpiryCache.containsKey(text)) {
+    return _normalizedExpiryCache[text];
+  }
 
+  String? resolved;
   final dateMatch = _dateOnlyRe.firstMatch(text);
   if (dateMatch != null) {
     final year = int.parse(dateMatch.group(1)!);
     final month = int.parse(dateMatch.group(2)!);
     final day = int.parse(dateMatch.group(3)!);
-    if (!_isValidCalendarDate(year, month, day)) return null;
-    return '$year-${_twoDigits(month)}-${_twoDigits(day)}';
+    if (_isValidCalendarDate(year, month, day)) {
+      resolved = '$year-${_twoDigits(month)}-${_twoDigits(day)}';
+    }
+  } else {
+    final dtMatch = _dateTimeRe.firstMatch(text);
+    if (dtMatch != null) {
+      final year = int.parse(dtMatch.group(1)!);
+      final month = int.parse(dtMatch.group(2)!);
+      final day = int.parse(dtMatch.group(3)!);
+      final hour = int.parse(dtMatch.group(4)!);
+      final minute = int.parse(dtMatch.group(5)!);
+      final second = dtMatch.group(6) != null ? int.parse(dtMatch.group(6)!) : 0;
+      if (_isValidCalendarDate(year, month, day) &&
+          hour >= 0 &&
+          hour <= 23 &&
+          minute >= 0 &&
+          minute <= 59 &&
+          second >= 0 &&
+          second <= 59) {
+        var tz = dtMatch.group(8);
+        if (tz == null || tz.isEmpty) {
+          tz = '+08:00';
+        } else if (tz.toUpperCase() == 'Z') {
+          tz = 'Z';
+        } else if (!tz.contains(':')) {
+          tz = '${tz.substring(0, 3)}:${tz.substring(3)}';
+        }
+        final frac = dtMatch.group(7);
+        final fracPart = frac != null && frac.isNotEmpty ? '.$frac' : '';
+        final candidate =
+            '$year-${_twoDigits(month)}-${_twoDigits(day)}T${_twoDigits(hour)}:${_twoDigits(minute)}:${_twoDigits(second)}$fracPart$tz';
+        if (DateTime.tryParse(candidate) != null) {
+          resolved = candidate;
+        }
+      }
+    }
   }
 
-  final dtMatch = _dateTimeRe.firstMatch(text);
-  if (dtMatch != null) {
-    final year = int.parse(dtMatch.group(1)!);
-    final month = int.parse(dtMatch.group(2)!);
-    final day = int.parse(dtMatch.group(3)!);
-    final hour = int.parse(dtMatch.group(4)!);
-    final minute = int.parse(dtMatch.group(5)!);
-    final second = dtMatch.group(6) != null ? int.parse(dtMatch.group(6)!) : 0;
-    if (!_isValidCalendarDate(year, month, day) ||
-        hour < 0 ||
-        hour > 23 ||
-        minute < 0 ||
-        minute > 59 ||
-        second < 0 ||
-        second > 59) {
-      return null;
-    }
-    var tz = dtMatch.group(8);
-    if (tz == null || tz.isEmpty) {
-      tz = '+08:00';
-    } else if (tz.toUpperCase() == 'Z') {
-      tz = 'Z';
-    } else if (!tz.contains(':')) {
-      tz = '${tz.substring(0, 3)}:${tz.substring(3)}';
-    }
-    final frac = dtMatch.group(7);
-    final fracPart = frac != null && frac.isNotEmpty ? '.$frac' : '';
-    final normalized =
-        '$year-${_twoDigits(month)}-${_twoDigits(day)}T${_twoDigits(hour)}:${_twoDigits(minute)}:${_twoDigits(second)}$fracPart$tz';
-    if (DateTime.tryParse(normalized) == null) return null;
-    return normalized;
+  if (_normalizedExpiryCache.length >= _maxExpiryCacheEntries) {
+    _normalizedExpiryCache.clear();
   }
-
-  return null;
+  _normalizedExpiryCache[text] = resolved;
+  return resolved;
 }
 
 /// Parses [raw] into the exact UTC instant at which the activity expires.
@@ -679,16 +745,26 @@ String? normalizeActivityExpiresAt(String? raw) {
 DateTime? parseActivityExpiryUtc(String? raw) {
   final normalized = normalizeActivityExpiresAt(raw);
   if (normalized == null) return null;
+  if (_parsedExpiryUtcCache.containsKey(normalized)) {
+    return _parsedExpiryUtcCache[normalized];
+  }
 
+  DateTime? resolved;
   final dateMatch = _dateOnlyRe.firstMatch(normalized);
   if (dateMatch != null) {
     final year = int.parse(dateMatch.group(1)!);
     final month = int.parse(dateMatch.group(2)!);
     final day = int.parse(dateMatch.group(3)!);
-    return DateTime.utc(year, month, day + 1).subtract(_beijingOffset);
+    resolved = DateTime.utc(year, month, day + 1).subtract(_beijingOffset);
+  } else {
+    resolved = DateTime.tryParse(normalized)?.toUtc();
   }
 
-  return DateTime.tryParse(normalized)?.toUtc();
+  if (_parsedExpiryUtcCache.length >= _maxExpiryCacheEntries) {
+    _parsedExpiryUtcCache.clear();
+  }
+  _parsedExpiryUtcCache[normalized] = resolved;
+  return resolved;
 }
 
 /// Returns `true` when [expiresAt] represents a valid deadline that has been reached.
@@ -932,4 +1008,181 @@ class CapturedRequest {
   final int? statusCode;
   final String responsePreview;
   final ActivityStep stepDraft;
+}
+
+/// Validates a raw activity JSON step map and throws [FormatException] with an
+/// actionable Chinese diagnostic message when invalid.
+void validateActivityStepJson(
+  Map<String, dynamic> rawStep, {
+  required String activityName,
+  required int stepIndex,
+}) {
+  final stepId = (rawStep['id'] ?? '').toString().trim();
+  final stepName = (rawStep['name'] ?? '').toString().trim();
+  final label = stepName.isNotEmpty ? '「$stepName」' : '第 ${stepIndex + 1} 步';
+  if (stepId.isEmpty || stepName.isEmpty) {
+    throw FormatException('活动「$activityName」的$label缺少 id 或 name');
+  }
+
+  final rawKind = (rawStep['kind'] ?? '').toString().trim();
+  final kind = StepKind.tryFromWire(rawKind);
+  if (kind == null) {
+    throw FormatException(
+      '活动「$activityName」的步骤$label包含未知类型 "$rawKind"',
+    );
+  }
+
+  final delayMs = rawStep['delayMs'];
+  if (delayMs != null && (delayMs is! num || delayMs < 0)) {
+    throw FormatException('活动「$activityName」的步骤$label delayMs 必须为非负整数');
+  }
+  final maxRetries = rawStep['maxRetries'];
+  if (maxRetries != null &&
+      (maxRetries is! num || maxRetries < 0 || maxRetries > 10)) {
+    throw FormatException('活动「$activityName」的步骤$label maxRetries 必须在 0~10 之间');
+  }
+
+  String requireField(Map<String, dynamic> cfg, String field, String section) {
+    final val = (cfg[field] ?? '').toString().trim();
+    if (val.isEmpty) {
+      throw FormatException(
+        '活动「$activityName」的步骤$label（$section）缺少必填字段 $field',
+      );
+    }
+    return val;
+  }
+
+  Map<String, dynamic> requireSection(String key) {
+    final section = rawStep[key];
+    if (section is! Map) {
+      throw FormatException('活动「$activityName」的步骤$label缺少 $key 配置对象');
+    }
+    return Map<String, dynamic>.from(section);
+  }
+
+  switch (kind) {
+    case StepKind.ams:
+      final cfg = requireSection('ams');
+      requireField(cfg, 'iActivityId', 'ams');
+      requireField(cfg, 'iFlowId', 'ams');
+    case StepKind.ide:
+      final cfg = requireSection('ide');
+      requireField(cfg, 'iChartId', 'ide');
+      requireField(cfg, 'sIdeToken', 'ide');
+    case StepKind.ideBind:
+      final cfg = requireSection('ideBind');
+      requireField(cfg, 'queryChartId', 'ideBind');
+      requireField(cfg, 'queryToken', 'ideBind');
+      requireField(cfg, 'commitChartId', 'ideBind');
+      requireField(cfg, 'commitToken', 'ideBind');
+    case StepKind.ceiba:
+      final cfg = requireSection('ceiba');
+      requireField(cfg, 'actId', 'ceiba');
+      requireField(cfg, 'flowId', 'ceiba');
+    case StepKind.chronicle:
+      final section = rawStep['chronicle'];
+      if (section != null && section is! Map) {
+        throw FormatException('活动「$activityName」的步骤$label chronicle 配置必须为对象');
+      }
+    case StepKind.helperAct:
+      final cfg = requireSection('helperAct');
+      requireField(cfg, 'activityId', 'helperAct');
+      final catalog = cfg['exchangeCatalog'];
+      if (catalog != null) {
+        if (catalog is! List) {
+          throw FormatException(
+            '活动「$activityName」的步骤$label exchangeCatalog 必须为数组',
+          );
+        }
+        final seenKeys = <String>{};
+        for (final entry in catalog) {
+          if (entry is! Map) {
+            throw FormatException(
+              '活动「$activityName」的步骤$label exchangeCatalog 包含非对象项',
+            );
+          }
+          final key = (entry['key'] ?? '').toString().trim();
+          final itemLabel = (entry['label'] ?? '').toString().trim();
+          if (key.isEmpty || itemLabel.isEmpty) {
+            throw FormatException(
+              '活动「$activityName」的步骤$label exchangeCatalog 项缺少 key 或 label',
+            );
+          }
+          if (!seenKeys.add(key)) {
+            throw FormatException(
+              '活动「$activityName」的步骤$label exchangeCatalog 存在重复 key "$key"',
+            );
+          }
+        }
+      }
+    case StepKind.http:
+      final cfg = requireSection('http');
+      final url = requireField(cfg, 'url', 'http');
+      final uri = Uri.tryParse(url);
+      if (uri == null ||
+          (uri.scheme != 'http' && uri.scheme != 'https') ||
+          uri.host.isEmpty) {
+        throw FormatException('活动「$activityName」的步骤$label包含无效的 HTTP URL：$url');
+      }
+  }
+}
+
+/// Validates and parses an activities JSON payload (either `[...]` or
+/// `{"activities": [...]}`). Throws [FormatException] when schema checks fail.
+List<ActivityConfig> parseAndValidateActivitiesPayload(dynamic decoded) {
+  final List<dynamic>? list = decoded is List
+      ? decoded
+      : (decoded is Map && decoded['activities'] is List
+            ? decoded['activities'] as List<dynamic>
+            : null);
+  if (list == null) {
+    throw const FormatException('JSON 格式无效：需要活动数组或包含 activities 字段的对象');
+  }
+
+  final seenIds = <String>{};
+  final parsed = <ActivityConfig>[];
+  for (var i = 0; i < list.length; i++) {
+    final raw = list[i];
+    if (raw is! Map) {
+      throw FormatException('第 ${i + 1} 项不是有效的活动 JSON 对象');
+    }
+    final map = Map<String, dynamic>.from(raw);
+    final id = (map['id'] ?? '').toString().trim();
+    final name = (map['name'] ?? '').toString().trim();
+    if (id.isEmpty || name.isEmpty) {
+      throw FormatException('第 ${i + 1} 项缺少活动 id 或 name');
+    }
+    if (!seenIds.add(id)) {
+      throw FormatException('活动列表中存在重复的活动 ID "$id"');
+    }
+    final rawExpires = map['expiresAt'];
+    if (rawExpires != null && rawExpires.toString().trim().isNotEmpty) {
+      if (normalizeActivityExpiresAt(rawExpires.toString()) == null) {
+        throw FormatException(
+          '活动「$name」的截止时间格式无效：${rawExpires.toString().trim()}',
+        );
+      }
+    }
+    final steps = map['steps'];
+    if (steps is! List) {
+      throw FormatException('活动「$name」缺少 steps 数组');
+    }
+    for (var sIdx = 0; sIdx < steps.length; sIdx++) {
+      final rawStep = steps[sIdx];
+      if (rawStep is! Map) {
+        throw FormatException('活动「$name」的第 ${sIdx + 1} 步不是有效的 JSON 对象');
+      }
+      validateActivityStepJson(
+        Map<String, dynamic>.from(rawStep),
+        activityName: name,
+        stepIndex: sIdx,
+      );
+    }
+    parsed.add(ActivityConfig.fromJson(map));
+  }
+
+  if (parsed.isEmpty) {
+    throw const FormatException('未解析到有效活动配置');
+  }
+  return parsed;
 }

@@ -40,16 +40,16 @@ class _DnfHelperAppState extends State<DnfHelperApp> {
 
   @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: _controller,
-      builder: (context, _) {
+    return ValueListenableBuilder<({bool initialized, ThemeMode themeMode})>(
+      valueListenable: _controller.appViewState,
+      builder: (context, viewState, _) {
         return MaterialApp(
           title: 'DNF 领奖助手',
           debugShowCheckedModeBanner: false,
           theme: AppTheme.light(),
           darkTheme: AppTheme.dark(),
-          themeMode: _controller.themeMode,
-          home: _controller.initialized
+          themeMode: viewState.themeMode,
+          home: viewState.initialized
               ? AppShell(controller: _controller)
               : const _SplashView(),
         );

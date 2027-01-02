@@ -301,7 +301,7 @@ class _AccountPageState extends State<AccountPage> {
     final ctrl = widget.controller;
 
     return ListenableBuilder(
-      listenable: ctrl,
+      listenable: widget.visible ? ctrl : const AlwaysStoppedAnimation<int>(0),
       builder: (context, _) {
         _syncSelectionsFromController();
         final auth = ctrl.auth;

@@ -30,16 +30,19 @@ class _AppShellState extends State<AppShell> {
         onGoToSniffer: () => setState(() => _tabIndex = 1),
       ),
       if (_tabIndex == 1)
-        ListenableBuilder(
-          listenable: ctrl,
-          builder: (_, _) => SnifferPage(key: ValueKey(ctrl.activeAccountId), controller: ctrl),
+        ValueListenableBuilder<String>(
+          valueListenable: ctrl.activeAccountIdListenable,
+          builder: (_, accountId, _) => SnifferPage(
+            key: ValueKey(accountId),
+            controller: ctrl,
+          ),
         )
       else
         const SizedBox.shrink(),
-      ListenableBuilder(
-        listenable: ctrl,
-        builder: (_, _) => AccountPage(
-          key: ValueKey(ctrl.activeAccountId),
+      ValueListenableBuilder<String>(
+        valueListenable: ctrl.activeAccountIdListenable,
+        builder: (_, accountId, _) => AccountPage(
+          key: ValueKey(accountId),
           controller: ctrl,
           visible: _tabIndex == 2,
         ),
@@ -281,11 +284,11 @@ class _HarmonyRail extends StatelessWidget {
                         ),
                       ),
                       Positioned(
-                        right: 0,
-                        bottom: 0,
+                        right: -1,
+                        bottom: -1,
                         child: Container(
-                          width: 11,
-                          height: 11,
+                          width: 15,
+                          height: 15,
                           decoration: BoxDecoration(
                             color: (loggedIn && auth?.hasHelperAuth == true)
                                 ? c.success
@@ -293,7 +296,17 @@ class _HarmonyRail extends StatelessWidget {
                                     ? c.danger
                                     : c.warn),
                             shape: BoxShape.circle,
-                            border: Border.all(color: c.surface, width: 2),
+                            border: Border.all(color: c.surface, width: 1.8),
+                          ),
+                          alignment: Alignment.center,
+                          child: Icon(
+                            (loggedIn && auth?.hasHelperAuth == true)
+                                ? Icons.check_rounded
+                                : (auth?.hasAnyExpired == true
+                                    ? Icons.priority_high_rounded
+                                    : Icons.more_horiz_rounded),
+                            size: 9.5,
+                            color: Colors.white,
                           ),
                         ),
                       ),

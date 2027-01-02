@@ -17,7 +17,13 @@ from fastapi import Body, Depends, FastAPI, Header, HTTPException, status
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
-from engine import normalize_uin, now_shanghai_iso, probe_account_auth, run_activities_batch
+from engine import (
+    create_shared_http_client,
+    normalize_uin,
+    now_shanghai_iso,
+    probe_account_auth,
+    run_activities_batch,
+)
 from iyuu import (
     format_batch_report,
     group_reports_by_iyuu_token,
@@ -84,6 +90,18 @@ class CloudRuntime:
         self.current_target: Optional[str] = None
         self.progress: Optional[dict[str, Any]] = None
         self.background_tasks: set[asyncio.Task[Any]] = set()
+        self._http_client: Any = None
+
+    def get_http_client(self) -> Any:
+        if self._http_client is None or getattr(self._http_client, "is_closed", False):
+            self._http_client = create_shared_http_client()
+        return self._http_client
+
+    async def close_http_client(self) -> None:
+        client = self._http_client
+        self._http_client = None
+        if client is not None and not getattr(client, "is_closed", False):
+            await client.aclose()
 
     def sync_scheduler(self) -> None:
         self.scheduler.remove_all_jobs()
@@ -230,6 +248,7 @@ class CloudRuntime:
                         cookies=cookies,
                         activities=activities,
                         settings=cfg,
+                        client=self.get_http_client(),
                         on_progress=_on_progress,
                         on_log=_on_log,
                         on_step_result=_on_step_result,
@@ -302,7 +321,12 @@ class CloudRuntime:
                         title, desp = format_batch_report(
                             {**batch_record, "accounts": group_reports}
                         )
-                        send_res = await send_iyuu_message(tok, title, desp)
+                        send_res = await send_iyuu_message(
+                            tok,
+                            title,
+                            desp,
+                            client=self.get_http_client(),
+                        )
                         iyuu_results.append(
                             {
                                 "tokenMasked": mask_token(tok),
@@ -336,6 +360,7 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         await runtime.storage.init()
+        runtime.get_http_client()
         if not runtime.scheduler.running:
             runtime.scheduler.start()
         runtime.sync_scheduler()
@@ -351,6 +376,7 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
             t.cancel()
         if runtime.scheduler.running:
             runtime.scheduler.shutdown(wait=False)
+        await runtime.close_http_client()
 
     app = FastAPI(title="DNF Helper Cloud Hosting Server", lifespan=lifespan)
     app.state.runtime = runtime
@@ -500,6 +526,7 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
             auth_status = await probe_account_auth(
                 acc_normalized,
                 body.cookies,
+                client=runtime.get_http_client(),
                 on_account_updated=_on_sync_refreshed,
             )
 
@@ -548,6 +575,7 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
         auth_status = await probe_account_auth(
             raw.get("account") or {},
             raw.get("cookies") or [],
+            client=runtime.get_http_client(),
             on_account_updated=_on_check_refreshed,
         )
         updated = await runtime.storage.update_account_auth_status(
@@ -681,6 +709,7 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
                 f"账号 **{target_label}** 的 IYUU 微信推送链路正常！\n\n"
                 f"- **服务器时间**：{now_shanghai_iso()} (UTC+8)\n"
                 f"- **定时触发**：{', '.join(cfg.get('scheduleTimes') or ['12:00'])}",
+                client=runtime.get_http_client(),
             )
             results.append(r)
         ok_all = all(r.get("ok") for r in results)

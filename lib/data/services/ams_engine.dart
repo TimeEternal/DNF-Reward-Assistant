@@ -30,11 +30,66 @@ class BuiltRequest {
   final String? body;
 }
 
-const String _defaultAmsEndpoint = 'https://comm.ams.game.qq.com/ams/ame/amesvr';
-const String _defaultIdeEndpoint = 'https://comm.ams.game.qq.com/ide/';
-const String _defaultUa =
-    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
-    '(KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
+/// Shared execution context passed to every registered [ActivityStepHandler].
+class StepExecutionContext {
+  StepExecutionContext({
+    required this.account,
+    required this.activity,
+    required this.step,
+    required this.fetcher,
+    required this.cookieResolver,
+    required this.stopwatch,
+    required this.timestamp,
+    this.roleProvider,
+    this.onSubLog,
+    this.sleep,
+  });
+
+  final AccountProfile account;
+  final ActivityConfig activity;
+  final ActivityStep step;
+  final FetcherFn fetcher;
+  final CookieResolver cookieResolver;
+  final Stopwatch stopwatch;
+  final String timestamp;
+  final RoleQueryProvider? roleProvider;
+  final SubLogCallback? onSubLog;
+  final SleepFn? sleep;
+
+  StepExecutionResult result({
+    required StepOutcome outcome,
+    required String message,
+    String? retCode,
+    List<String> rewards = const [],
+    String rawPreview = '',
+  }) {
+    return StepExecutionResult(
+      stepId: step.id,
+      stepName: step.name,
+      activityId: activity.id,
+      activityName: activity.name,
+      outcome: outcome,
+      retCode: retCode,
+      message: message,
+      rewards: rewards,
+      rawPreview: rawPreview,
+      durationMs: stopwatch.elapsedMilliseconds,
+      timestamp: timestamp,
+    );
+  }
+}
+
+typedef ActivityStepHandler =
+    Future<StepExecutionResult> Function(StepExecutionContext ctx);
+typedef StepRequestBuilder =
+    BuiltRequest Function({
+      required AccountProfile account,
+      required ActivityConfig activity,
+      required ActivityStep step,
+      required CookieResolver cookieResolver,
+    });
+
+final RegExp _leadingZeroOrORe = RegExp(r'^[0o]+', caseSensitive: false);
 
 Map<String, String> _buildTemplateVars(
   AccountProfile account,
@@ -45,14 +100,319 @@ Map<String, String> _buildTemplateVars(
     'uin': account.uin ?? '',
     'area': account.areaId,
     'areaId': account.areaId,
+    'areaName': account.areaName,
     'roleId': account.roleId,
     'roleName': account.roleName,
     'skey': cookies['skey'] ?? '',
     'p_skey': cookies['p_skey'] ?? '',
+    'openid': cookies['openid'] ?? account.helperAuth?.openid ?? '',
+    'access_token':
+        cookies['access_token'] ?? account.helperAuth?.accessToken ?? '',
+    'appid': cookies['appid'] ?? kDnfQqConnectAppId,
     'g_tk': gtk != null ? gtk.toString() : '',
     'timestamp': DateTime.now().millisecondsSinceEpoch.toString(),
   };
 }
+
+dynamic _interpolateDynamic(dynamic node, Map<String, String> vars) {
+  if (node is String) return interpolateTemplate(node, vars);
+  if (node is Map) {
+    return <String, dynamic>{
+      for (final entry in node.entries)
+        entry.key.toString(): _interpolateDynamic(entry.value, vars),
+    };
+  }
+  if (node is List) {
+    return [for (final item in node) _interpolateDynamic(item, vars)];
+  }
+  return node;
+}
+
+BuiltRequest _buildAmsRequest({
+  required AccountProfile account,
+  required ActivityConfig activity,
+  required ActivityStep step,
+  required CookieResolver cookieResolver,
+}) {
+  final cfg = step.ams!;
+  final baseUrl = (cfg.endpoint?.trim().isNotEmpty ?? false)
+      ? cfg.endpoint!.trim()
+      : kDefaultAmsEndpoint;
+  final referer = (cfg.referer?.trim().isNotEmpty ?? false)
+      ? cfg.referer!.trim()
+      : (activity.url.isNotEmpty ? activity.url : kDnfOfficialReferer);
+  final cookies = cookieResolver.getCookiesForUrl(baseUrl);
+  final gtkSecret = pickGtkSecret(cookies);
+  final gtk = gtkSecret != null ? computeGtk(gtkSecret) : null;
+  final vars = _buildTemplateVars(account, cookies, gtk);
+  final serviceType = interpolateTemplate(
+    cfg.sServiceType.isNotEmpty ? cfg.sServiceType : 'dnf',
+    vars,
+  );
+  final activityId = interpolateTemplate(cfg.iActivityId, vars);
+
+  final query = <String, String>{
+    'ameVersion': '0.3',
+    'sServiceType': serviceType,
+    'iActivityId': activityId,
+    'sServiceDepartment': 'group_k',
+    'sSDID': '',
+    'isXhrPost': 'true',
+    if (cfg.queryParams != null)
+      for (final e in cfg.queryParams!.entries)
+        e.key: interpolateTemplate(e.value, vars),
+  };
+
+  final form = <String, String>{
+    'iActivityId': activityId,
+    'iFlowId': interpolateTemplate(cfg.iFlowId, vars),
+    'sServiceType': serviceType,
+    'xhr': '1',
+    'xhrPostKey': 'xhr_${DateTime.now().millisecondsSinceEpoch}',
+    'isXhrPost': 'true',
+    if (gtk != null) 'g_tk': gtk.toString(),
+    if (account.areaId.isNotEmpty) 'sArea': account.areaId,
+    if (cfg.extraParams != null)
+      for (final e in cfg.extraParams!.entries)
+        e.key: interpolateTemplate(e.value, vars),
+  };
+
+  return BuiltRequest(
+    url: '$baseUrl?${encodeFormParams(query)}',
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+      'X-Requested-With': 'XMLHttpRequest',
+      'Referer': referer,
+      'Origin': extractOrigin(referer),
+      'User-Agent': kDesktopChromeUserAgent,
+    },
+    body: encodeFormParams(form),
+  );
+}
+
+BuiltRequest _buildIdeRequest({
+  required AccountProfile account,
+  required ActivityConfig activity,
+  required ActivityStep step,
+  required CookieResolver cookieResolver,
+}) {
+  final cfg = step.ide!;
+  final baseUrl = (cfg.endpoint?.trim().isNotEmpty ?? false)
+      ? cfg.endpoint!.trim()
+      : kDefaultIdeEndpoint;
+  final referer = (cfg.referer?.trim().isNotEmpty ?? false)
+      ? cfg.referer!.trim()
+      : (activity.url.isNotEmpty ? activity.url : kDnfOfficialReferer);
+  final cookies = cookieResolver.getCookiesForUrl(baseUrl);
+  final gtkSecret = pickGtkSecret(cookies);
+  final gtk = gtkSecret != null ? computeGtk(gtkSecret) : null;
+  final vars = _buildTemplateVars(account, cookies, gtk);
+
+  var uri = Uri.parse(baseUrl);
+  if (cfg.queryParams != null && cfg.queryParams!.isNotEmpty) {
+    final mergedQuery = Map<String, String>.from(uri.queryParameters);
+    for (final e in cfg.queryParams!.entries) {
+      mergedQuery[e.key] = interpolateTemplate(e.value, vars);
+    }
+    uri = uri.replace(queryParameters: mergedQuery);
+  }
+
+  final form = <String, String>{
+    'iChartId': interpolateTemplate(cfg.iChartId, vars),
+    'iSubChartId': interpolateTemplate(
+      (cfg.iSubChartId?.isNotEmpty ?? false) ? cfg.iSubChartId! : cfg.iChartId,
+      vars,
+    ),
+    'sIdeToken': interpolateTemplate(cfg.sIdeToken, vars),
+    'e_code': '0',
+    'g_code': '0',
+    'eas_url': Uri.encodeComponent(cfg.easUrl ?? referer),
+    'eas_refer': Uri.encodeComponent(referer),
+    if ((cookies['openid']?.isNotEmpty ?? false) &&
+        (cookies['access_token']?.isNotEmpty ?? false)) ...{
+      'needGopenid': '1',
+      'isPreengage': '1',
+    },
+    if (gtk != null) 'g_tk': gtk.toString(),
+    if (cfg.extraParams != null)
+      for (final e in cfg.extraParams!.entries)
+        e.key: interpolateTemplate(e.value, vars),
+  };
+
+  return BuiltRequest(
+    url: uri.toString(),
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+      'X-Requested-With': 'XMLHttpRequest',
+      'Referer': referer,
+      'Origin': extractOrigin(referer),
+      'User-Agent': kDesktopChromeUserAgent,
+    },
+    body: encodeFormParams(form),
+  );
+}
+
+BuiltRequest _buildCeibaRequest({
+  required AccountProfile account,
+  required ActivityConfig activity,
+  required ActivityStep step,
+  required CookieResolver cookieResolver,
+}) {
+  final cfg = step.ceiba!;
+  final baseEndpoint = (cfg.endpoint?.trim().isNotEmpty ?? false)
+      ? cfg.endpoint!.trim()
+      : kDefaultCeibaEndpoint;
+  final referer = (cfg.referer?.trim().isNotEmpty ?? false)
+      ? cfg.referer!.trim()
+      : (activity.url.isNotEmpty ? activity.url : kXinyueReferer);
+  final cookies = cookieResolver.getCookiesForUrl(baseEndpoint);
+  final gtkSecret = pickGtkSecret(cookies);
+  final gtk = gtkSecret != null ? computeGtk(gtkSecret) : null;
+  final vars = _buildTemplateVars(account, cookies, gtk);
+
+  final headers = <String, String>{
+    'Content-Type': 'application/json; charset=UTF-8',
+    'T-MODE': 'true',
+    'Referer': referer,
+    'Origin': extractOrigin(referer),
+    'User-Agent': kDesktopChromeUserAgent,
+  };
+
+  if ((cookies['openid']?.isNotEmpty ?? false) &&
+      (cookies['access_token']?.isNotEmpty ?? false)) {
+    headers['T-OPENID'] = cookies['openid']!;
+    headers['T-APPID'] = cookies['appid'] ?? kDnfQqConnectAppId;
+    headers['T-ACCESS-TOKEN'] = cookies['access_token']!;
+    headers['T-ACCOUNT-TYPE'] = cookies['acctype'] ?? 'qc';
+  } else if ((cookies['uin']?.isNotEmpty ?? false) &&
+      (cookies['skey']?.isNotEmpty ?? false)) {
+    headers['T-OPENID'] = cookies['uin']!.replaceFirst(_leadingZeroOrORe, '');
+    headers['T-APPID'] = '';
+    headers['T-ACCESS-TOKEN'] = cookies['skey']!;
+    headers['T-ACCOUNT-TYPE'] = 'qq';
+  }
+
+  final extra = cfg.extraData != null
+      ? _interpolateDynamic(cfg.extraData!, vars) as Map<String, dynamic>
+      : null;
+  final innerData = <String, dynamic>{
+    'ceiba_plat_id': 'android',
+    ...?extra,
+  };
+
+  final actId = interpolateTemplate(cfg.actId, vars);
+  final flowId = interpolateTemplate(cfg.flowId, vars);
+  final payload = {
+    'biz_id': cfg.bizId.isNotEmpty
+        ? interpolateTemplate(cfg.bizId, vars)
+        : 'tgclub',
+    'act_id': actId,
+    'flow_id': flowId,
+    'data': jsonEncode(innerData),
+  };
+
+  final parsedBase = Uri.parse(baseEndpoint);
+  final uri = parsedBase.replace(
+    queryParameters: {
+      ...parsedBase.queryParameters,
+      'flowId': flowId,
+      'actId': actId,
+    },
+  );
+
+  return BuiltRequest(
+    url: uri.toString(),
+    method: 'POST',
+    headers: headers,
+    body: jsonEncode(payload),
+  );
+}
+
+BuiltRequest _buildHttpRequest({
+  required AccountProfile account,
+  required ActivityConfig activity,
+  required ActivityStep step,
+  required CookieResolver cookieResolver,
+}) {
+  final cfg = step.http!;
+  final cookies = cookieResolver.getCookiesForUrl(cfg.url);
+  final gtkSecret = pickGtkSecret(cookies);
+  final gtk = gtkSecret != null ? computeGtk(gtkSecret) : null;
+  final vars = _buildTemplateVars(account, cookies, gtk);
+
+  final targetUrl = interpolateTemplate(cfg.url, vars);
+  final referer = interpolateTemplate(
+    (cfg.referer?.isNotEmpty ?? false)
+        ? cfg.referer!
+        : (activity.url.isNotEmpty ? activity.url : kDnfOfficialReferer),
+    vars,
+  );
+
+  final headers = <String, String>{
+    'Referer': referer,
+    'Origin': extractOrigin(referer),
+    'User-Agent': kDesktopChromeUserAgent,
+    if (cfg.headers != null)
+      for (final e in cfg.headers!.entries)
+        e.key: interpolateTemplate(e.value, vars),
+  };
+
+  final method = cfg.method.toUpperCase();
+  String? body;
+  if (method == 'POST' || method == 'PUT' || method == 'PATCH') {
+    final bodyType = cfg.bodyType;
+    if (bodyType == 'form' && cfg.bodyMap != null) {
+      final form = <String, String>{
+        for (final e in cfg.bodyMap!.entries)
+          e.key: interpolateTemplate(e.value, vars),
+      };
+      body = encodeFormParams(form);
+      headers.putIfAbsent(
+        'Content-Type',
+        () => 'application/x-www-form-urlencoded; charset=UTF-8',
+      );
+    } else if (bodyType == 'json') {
+      if (cfg.bodyRaw != null) {
+        body = interpolateTemplate(cfg.bodyRaw!, vars);
+      } else if (cfg.bodyMap != null) {
+        body = jsonEncode({
+          for (final e in cfg.bodyMap!.entries)
+            e.key: interpolateTemplate(e.value, vars),
+        });
+      }
+      headers.putIfAbsent(
+        'Content-Type',
+        () => 'application/json; charset=UTF-8',
+      );
+    } else if (bodyType == 'raw' && cfg.bodyRaw != null) {
+      body = interpolateTemplate(cfg.bodyRaw!, vars);
+    }
+  }
+
+  return BuiltRequest(
+    url: targetUrl,
+    method: method,
+    headers: headers,
+    body: body,
+  );
+}
+
+bool _hasRequestConfig(ActivityStep step) => switch (step.kind) {
+      StepKind.ams => step.ams != null,
+      StepKind.ide => step.ide != null,
+      StepKind.ceiba => step.ceiba != null,
+      StepKind.http => step.http != null,
+      _ => false,
+    };
+
+final Map<StepKind, StepRequestBuilder> defaultRequestBuilders = {
+  StepKind.ams: _buildAmsRequest,
+  StepKind.ide: _buildIdeRequest,
+  StepKind.ceiba: _buildCeibaRequest,
+  StepKind.http: _buildHttpRequest,
+};
 
 BuiltRequest buildStepRequest({
   required AccountProfile account,
@@ -60,286 +420,36 @@ BuiltRequest buildStepRequest({
   required ActivityStep step,
   required CookieResolver cookieResolver,
 }) {
-  if (step.kind == StepKind.ams && step.ams != null) {
-    final cfg = step.ams!;
-    final baseUrl = (cfg.endpoint?.trim().isNotEmpty ?? false)
-        ? cfg.endpoint!.trim()
-        : _defaultAmsEndpoint;
-    final referer = (cfg.referer?.trim().isNotEmpty ?? false)
-        ? cfg.referer!.trim()
-        : (activity.url.isNotEmpty ? activity.url : 'https://dnf.qq.com/');
-    final cookies = cookieResolver.getCookiesForUrl(baseUrl);
-    final gtkSecret = pickGtkSecret(cookies);
-    final gtk = gtkSecret != null ? computeGtk(gtkSecret) : null;
-    final vars = _buildTemplateVars(account, cookies, gtk);
-
-    final query = <String, String>{
-      'ameVersion': '0.3',
-      'sServiceType': interpolateTemplate(
-        cfg.sServiceType.isNotEmpty ? cfg.sServiceType : 'dnf',
-        vars,
-      ),
-      'iActivityId': interpolateTemplate(cfg.iActivityId, vars),
-      'sServiceDepartment': 'group_k',
-      'sSDID': '',
-      'isXhrPost': 'true',
-      if (cfg.queryParams != null)
-        for (final e in cfg.queryParams!.entries)
-          e.key: interpolateTemplate(e.value, vars),
-    };
-
-    final form = <String, String>{
-      'iActivityId': interpolateTemplate(cfg.iActivityId, vars),
-      'iFlowId': interpolateTemplate(cfg.iFlowId, vars),
-      'sServiceType': interpolateTemplate(
-        cfg.sServiceType.isNotEmpty ? cfg.sServiceType : 'dnf',
-        vars,
-      ),
-      'xhr': '1',
-      'xhrPostKey': 'xhr_${DateTime.now().millisecondsSinceEpoch}',
-      'isXhrPost': 'true',
-      if (gtk != null) 'g_tk': gtk.toString(),
-      if (account.areaId.isNotEmpty) 'sArea': account.areaId,
-      if (cfg.extraParams != null)
-        for (final e in cfg.extraParams!.entries)
-          e.key: interpolateTemplate(e.value, vars),
-    };
-
-    return BuiltRequest(
-      url: '$baseUrl?${encodeFormParams(query)}',
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-        'X-Requested-With': 'XMLHttpRequest',
-        'Referer': referer,
-        'Origin': extractOrigin(referer),
-        'User-Agent': _defaultUa,
-      },
-      body: encodeFormParams(form),
+  final builder = defaultRequestBuilders[step.kind];
+  if (builder != null && _hasRequestConfig(step)) {
+    return builder(
+      account: account,
+      activity: activity,
+      step: step,
+      cookieResolver: cookieResolver,
     );
   }
-
-  if (step.kind == StepKind.ide && step.ide != null) {
-    final cfg = step.ide!;
-    final baseUrl = (cfg.endpoint?.trim().isNotEmpty ?? false)
-        ? cfg.endpoint!.trim()
-        : _defaultIdeEndpoint;
-    final referer = (cfg.referer?.trim().isNotEmpty ?? false)
-        ? cfg.referer!.trim()
-        : (activity.url.isNotEmpty ? activity.url : 'https://dnf.qq.com/');
-    final cookies = cookieResolver.getCookiesForUrl(baseUrl);
-    final gtkSecret = pickGtkSecret(cookies);
-    final gtk = gtkSecret != null ? computeGtk(gtkSecret) : null;
-    final vars = _buildTemplateVars(account, cookies, gtk);
-
-    var uri = Uri.parse(baseUrl);
-    if (cfg.queryParams != null && cfg.queryParams!.isNotEmpty) {
-      final mergedQuery = Map<String, String>.from(uri.queryParameters);
-      for (final e in cfg.queryParams!.entries) {
-        mergedQuery[e.key] = interpolateTemplate(e.value, vars);
-      }
-      uri = uri.replace(queryParameters: mergedQuery);
-    }
-
-    final form = <String, String>{
-      'iChartId': interpolateTemplate(cfg.iChartId, vars),
-      'iSubChartId': interpolateTemplate(
-        (cfg.iSubChartId?.isNotEmpty ?? false) ? cfg.iSubChartId! : cfg.iChartId,
-        vars,
-      ),
-      'sIdeToken': interpolateTemplate(cfg.sIdeToken, vars),
-      'e_code': '0',
-      'g_code': '0',
-      'eas_url': Uri.encodeComponent(cfg.easUrl ?? referer),
-      'eas_refer': Uri.encodeComponent(referer),
-      if ((cookies['openid']?.isNotEmpty ?? false) &&
-          (cookies['access_token']?.isNotEmpty ?? false)) ...{
-        'needGopenid': '1',
-        'isPreengage': '1',
-      },
-      if (gtk != null) 'g_tk': gtk.toString(),
-      if (cfg.extraParams != null)
-        for (final e in cfg.extraParams!.entries)
-          e.key: interpolateTemplate(e.value, vars),
-    };
-
-    return BuiltRequest(
-      url: uri.toString(),
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-        'X-Requested-With': 'XMLHttpRequest',
-        'Referer': referer,
-        'Origin': extractOrigin(referer),
-        'User-Agent': _defaultUa,
-      },
-      body: encodeFormParams(form),
-    );
-  }
-
-  if (step.kind == StepKind.ceiba && step.ceiba != null) {
-    final cfg = step.ceiba!;
-    final baseEndpoint = (cfg.endpoint?.trim().isNotEmpty ?? false)
-        ? cfg.endpoint!.trim()
-        : 'https://agw.xinyue.qq.com/amp2.WPESrv/WPEIndex';
-    final referer = (cfg.referer?.trim().isNotEmpty ?? false)
-        ? cfg.referer!.trim()
-        : (activity.url.isNotEmpty ? activity.url : 'https://act.xinyue.qq.com/');
-    final cookies = cookieResolver.getCookiesForUrl(baseEndpoint);
-
-    final headers = <String, String>{
-      'Content-Type': 'application/json; charset=UTF-8',
-      'T-MODE': 'true',
-      'Referer': referer,
-      'Origin': extractOrigin(referer),
-      'User-Agent': _defaultUa,
-    };
-
-    if ((cookies['openid']?.isNotEmpty ?? false) &&
-        (cookies['access_token']?.isNotEmpty ?? false)) {
-      headers['T-OPENID'] = cookies['openid']!;
-      headers['T-APPID'] = cookies['appid'] ?? kDnfQqConnectAppId;
-      headers['T-ACCESS-TOKEN'] = cookies['access_token']!;
-      headers['T-ACCOUNT-TYPE'] = cookies['acctype'] ?? 'qc';
-    } else if ((cookies['uin']?.isNotEmpty ?? false) &&
-        (cookies['skey']?.isNotEmpty ?? false)) {
-      headers['T-OPENID'] =
-          cookies['uin']!.replaceFirst(RegExp(r'^[0o]+', caseSensitive: false), '');
-      headers['T-APPID'] = '';
-      headers['T-ACCESS-TOKEN'] = cookies['skey']!;
-      headers['T-ACCOUNT-TYPE'] = 'qq';
-    }
-
-    final innerData = <String, dynamic>{
-      'ceiba_plat_id': 'android',
-      if (cfg.extraData != null) ...cfg.extraData!,
-    };
-
-    final payload = {
-      'biz_id': cfg.bizId.isNotEmpty ? cfg.bizId : 'tgclub',
-      'act_id': cfg.actId,
-      'flow_id': cfg.flowId,
-      'data': jsonEncode(innerData),
-    };
-
-    final uri = Uri.parse(baseEndpoint).replace(
-      queryParameters: {
-        ...Uri.parse(baseEndpoint).queryParameters,
-        'flowId': cfg.flowId,
-        'actId': cfg.actId,
-      },
-    );
-
-    return BuiltRequest(
-      url: uri.toString(),
-      method: 'POST',
-      headers: headers,
-      body: jsonEncode(payload),
-    );
-  }
-
-  if (step.kind == StepKind.http && step.http != null) {
-    final cfg = step.http!;
-    final cookies = cookieResolver.getCookiesForUrl(cfg.url);
-    final gtkSecret = pickGtkSecret(cookies);
-    final gtk = gtkSecret != null ? computeGtk(gtkSecret) : null;
-    final vars = _buildTemplateVars(account, cookies, gtk);
-
-    final targetUrl = interpolateTemplate(cfg.url, vars);
-    final referer = interpolateTemplate(
-      (cfg.referer?.isNotEmpty ?? false)
-          ? cfg.referer!
-          : (activity.url.isNotEmpty ? activity.url : 'https://dnf.qq.com/'),
-      vars,
-    );
-
-    final headers = <String, String>{
-      'Referer': referer,
-      'Origin': extractOrigin(referer),
-      'User-Agent': _defaultUa,
-      if (cfg.headers != null)
-        for (final e in cfg.headers!.entries)
-          e.key: interpolateTemplate(e.value, vars),
-    };
-
-    String? body;
-    if (cfg.method.toUpperCase() == 'POST') {
-      final bodyType = cfg.bodyType;
-      if (bodyType == 'form' && cfg.bodyMap != null) {
-        final form = <String, String>{
-          for (final e in cfg.bodyMap!.entries)
-            e.key: interpolateTemplate(e.value, vars),
-        };
-        body = encodeFormParams(form);
-        headers.putIfAbsent(
-          'Content-Type',
-          () => 'application/x-www-form-urlencoded; charset=UTF-8',
-        );
-      } else if (bodyType == 'json') {
-        if (cfg.bodyRaw != null) {
-          body = interpolateTemplate(cfg.bodyRaw!, vars);
-        } else if (cfg.bodyMap != null) {
-          body = jsonEncode({
-            for (final e in cfg.bodyMap!.entries)
-              e.key: interpolateTemplate(e.value, vars),
-          });
-        }
-        headers.putIfAbsent(
-          'Content-Type',
-          () => 'application/json; charset=UTF-8',
-        );
-      } else if (bodyType == 'raw' && cfg.bodyRaw != null) {
-        body = interpolateTemplate(cfg.bodyRaw!, vars);
-      }
-    }
-
-    return BuiltRequest(
-      url: targetUrl,
-      method: cfg.method.toUpperCase(),
-      headers: headers,
-      body: body,
-    );
-  }
-
   throw StateError('步骤 "${step.name}" 缺少对应类型 (${step.kind.wireValue}) 的配置');
 }
 
-Future<StepExecutionResult> _executeIdeAutoBind({
-  required AccountProfile account,
-  required ActivityConfig activity,
-  required ActivityStep step,
-  required FetcherFn fetcher,
-  required CookieResolver cookieResolver,
-  RoleQueryProvider? roleProvider,
-}) async {
-  final sw = Stopwatch()..start();
-  final timestamp = DateTime.now().toIso8601String();
-  final cfg = step.ideBind;
+Future<StepExecutionResult> _executeIdeAutoBind(StepExecutionContext ctx) async {
+  final cfg = ctx.step.ideBind;
   if (cfg == null) {
-    return StepExecutionResult(
-      stepId: step.id,
-      stepName: step.name,
-      activityId: activity.id,
-      activityName: activity.name,
+    return ctx.result(
       outcome: StepOutcome.error,
-      retCode: null,
       message: '缺少 ideBind 配置',
-      rewards: const [],
-      rawPreview: '',
-      durationMs: sw.elapsedMilliseconds,
-      timestamp: timestamp,
     );
   }
 
   final endpoint = (cfg.endpoint?.trim().isNotEmpty ?? false)
       ? cfg.endpoint!.trim()
-      : 'https://x6m5.ams.game.qq.com/ide/';
+      : kDefaultIdeBindEndpoint;
   final referer = (cfg.referer?.trim().isNotEmpty ?? false)
       ? cfg.referer!.trim()
-      : (activity.url.isNotEmpty ? activity.url : 'https://dnf.qq.com/');
+      : (ctx.activity.url.isNotEmpty ? ctx.activity.url : kDnfOfficialReferer);
 
   final queryStep = ActivityStep(
-    id: '${step.id}-query',
+    id: '${ctx.step.id}-query',
     name: '查询绑定大区',
     kind: StepKind.ide,
     ide: IdeStepConfig(
@@ -353,12 +463,12 @@ Future<StepExecutionResult> _executeIdeAutoBind({
   );
 
   final queryBuilt = buildStepRequest(
-    account: account,
-    activity: activity,
+    account: ctx.account,
+    activity: ctx.activity,
     step: queryStep,
-    cookieResolver: cookieResolver,
+    cookieResolver: ctx.cookieResolver,
   );
-  final queryResp = await fetcher(
+  final queryResp = await ctx.fetcher(
     queryBuilt.url,
     method: queryBuilt.method,
     headers: queryBuilt.headers,
@@ -369,22 +479,15 @@ Future<StepExecutionResult> _executeIdeAutoBind({
   final queryParsed = parseTencentApiResponse(queryText, queryResp.statusCode);
 
   if (queryParsed.outcome == StepOutcome.authExpired) {
-    return StepExecutionResult(
-      stepId: step.id,
-      stepName: step.name,
-      activityId: activity.id,
-      activityName: activity.name,
+    return ctx.result(
       outcome: StepOutcome.authExpired,
       retCode: queryParsed.retCode,
       message: queryParsed.message,
-      rewards: const [],
       rawPreview: queryParsed.rawPreview,
-      durationMs: sw.elapsedMilliseconds,
-      timestamp: timestamp,
     );
   }
 
-  final queryJson = parseLooseJson(queryText);
+  final queryJson = queryParsed.data ?? parseLooseJson(queryText);
   final jData = queryJson?['jData'] is Map<String, dynamic>
       ? queryJson!['jData'] as Map<String, dynamic>
       : null;
@@ -414,51 +517,30 @@ Future<StepExecutionResult> _executeIdeAutoBind({
     try {
       decodedRole = Uri.decodeComponent(existingRole);
     } catch (_) {}
-    return StepExecutionResult(
-      stepId: step.id,
-      stepName: step.name,
-      activityId: activity.id,
-      activityName: activity.name,
+    return ctx.result(
       outcome: StepOutcome.alreadyClaimed,
       retCode: '0',
       message:
           '该活动已绑定大区 (area=$existingArea${decodedRole.isNotEmpty ? ', $decodedRole' : ''})，无需重复绑定',
-      rewards: const [],
       rawPreview: queryParsed.rawPreview,
-      durationMs: sw.elapsedMilliseconds,
-      timestamp: timestamp,
     );
   }
 
+  final account = ctx.account;
   if (account.areaId.isEmpty || account.roleId.isEmpty) {
-    return StepExecutionResult(
-      stepId: step.id,
-      stepName: step.name,
-      activityId: activity.id,
-      activityName: activity.name,
+    return ctx.result(
       outcome: StepOutcome.notQualified,
       retCode: 'NO_DEFAULT_ROLE',
       message: '活动未绑定角色，且尚未在「账号」页保存默认大区和角色',
-      rewards: const [],
       rawPreview: queryParsed.rawPreview,
-      durationMs: sw.elapsedMilliseconds,
-      timestamp: timestamp,
     );
   }
 
+  final roleProvider = ctx.roleProvider;
   if (roleProvider == null) {
-    return StepExecutionResult(
-      stepId: step.id,
-      stepName: step.name,
-      activityId: activity.id,
-      activityName: activity.name,
+    return ctx.result(
       outcome: StepOutcome.error,
-      retCode: null,
       message: '缺少角色签名服务，无法自动提交绑定',
-      rewards: const [],
-      rawPreview: '',
-      durationMs: sw.elapsedMilliseconds,
-      timestamp: timestamp,
     );
   }
 
@@ -466,18 +548,11 @@ Future<StepExecutionResult> _executeIdeAutoBind({
   if (!roleInfo.ok ||
       (roleInfo.checkparam?.isEmpty ?? true) ||
       (roleInfo.md5str?.isEmpty ?? true)) {
-    return StepExecutionResult(
-      stepId: step.id,
-      stepName: step.name,
-      activityId: activity.id,
-      activityName: activity.name,
+    return ctx.result(
       outcome: StepOutcome.notQualified,
       retCode: roleInfo.retCode ?? 'ACI_FAIL',
       message: '自动绑角前拉取角色签名失败：${roleInfo.message}',
-      rewards: const [],
       rawPreview: roleInfo.rawPreview ?? '',
-      durationMs: sw.elapsedMilliseconds,
-      timestamp: timestamp,
     );
   }
 
@@ -490,15 +565,14 @@ Future<StepExecutionResult> _executeIdeAutoBind({
   }
   matched ??= roleInfo.roles.isNotEmpty ? roleInfo.roles.first : null;
   final roleId = matched?.roleId ?? account.roleId;
-  final roleName =
-      (matched?.roleName.isNotEmpty ?? false)
-          ? matched!.roleName
-          : (account.roleName.isNotEmpty ? account.roleName : roleId);
+  final roleName = (matched?.roleName.isNotEmpty ?? false)
+      ? matched!.roleName
+      : (account.roleName.isNotEmpty ? account.roleName : roleId);
   final areaName =
       account.areaName.isNotEmpty ? account.areaName : account.areaId;
 
   final commitStep = ActivityStep(
-    id: '${step.id}-commit',
+    id: '${ctx.step.id}-commit',
     name: '提交绑定默认角色',
     kind: StepKind.ide,
     ide: IdeStepConfig(
@@ -524,11 +598,11 @@ Future<StepExecutionResult> _executeIdeAutoBind({
 
   final commitBuilt = buildStepRequest(
     account: account,
-    activity: activity,
+    activity: ctx.activity,
     step: commitStep,
-    cookieResolver: cookieResolver,
+    cookieResolver: ctx.cookieResolver,
   );
-  final commitResp = await fetcher(
+  final commitResp = await ctx.fetcher(
     commitBuilt.url,
     method: commitBuilt.method,
     headers: commitBuilt.headers,
@@ -538,22 +612,91 @@ Future<StepExecutionResult> _executeIdeAutoBind({
   final commitParsed =
       parseTencentApiResponse(commitResp.textUtf8(), commitResp.statusCode);
 
-  return StepExecutionResult(
-    stepId: step.id,
-    stepName: step.name,
-    activityId: activity.id,
-    activityName: activity.name,
+  return ctx.result(
     outcome: commitParsed.outcome,
     retCode: commitParsed.retCode,
     message: commitParsed.outcome == StepOutcome.success
         ? '已自动绑定默认角色：$areaName · $roleName'
         : '自动绑定角色结果：${commitParsed.message}',
-    rewards: const [],
     rawPreview: commitParsed.rawPreview,
-    durationMs: sw.elapsedMilliseconds,
-    timestamp: timestamp,
   );
 }
+
+Future<StepExecutionResult> _executeDirectRequestStep(
+  StepExecutionContext ctx,
+) async {
+  final built = buildStepRequest(
+    account: ctx.account,
+    activity: ctx.activity,
+    step: ctx.step,
+    cookieResolver: ctx.cookieResolver,
+  );
+  final response = await ctx.fetcher(
+    built.url,
+    method: built.method,
+    headers: built.headers,
+    body: built.body,
+    followRedirects: true,
+  );
+  final parsed =
+      parseTencentApiResponse(response.textUtf8(), response.statusCode);
+  return ctx.result(
+    outcome: parsed.outcome,
+    retCode: parsed.retCode,
+    message: parsed.message,
+    rewards: parsed.rewards,
+    rawPreview: parsed.rawPreview,
+  );
+}
+
+Future<StepExecutionResult> _executeHelperActStep(StepExecutionContext ctx) {
+  return runHelperActAutomation(
+    account: ctx.account,
+    activityId: ctx.activity.id,
+    activityName: ctx.activity.name,
+    stepId: ctx.step.id,
+    stepName: ctx.step.name,
+    config: ctx.step.helperAct ?? const HelperActStepConfig(activityId: ''),
+    fetcher: ctx.fetcher,
+    onSubLog: ctx.onSubLog,
+    sleep: ctx.sleep,
+  );
+}
+
+Future<StepExecutionResult> _executeChronicleStep(StepExecutionContext ctx) {
+  final dnfCookies = ctx.cookieResolver.getCookiesForUrl(kDnfOfficialReferer);
+  final dzhuCookies = ctx.cookieResolver.getCookiesForUrl(kDzhuReferer);
+  return runChronicleAutomation(
+    account: ctx.account,
+    activityId: ctx.activity.id,
+    activityName: ctx.activity.name,
+    stepId: ctx.step.id,
+    stepName: ctx.step.name,
+    config: ctx.step.chronicle ?? const ChronicleStepConfig(),
+    fetcher: ctx.fetcher,
+    sessionOpenid: dzhuCookies['appOpenid'] ??
+        dzhuCookies['openid'] ??
+        dnfCookies['openid'] ??
+        '',
+    sessionAccessToken: dzhuCookies['accessToken'] ??
+        dzhuCookies['access_token'] ??
+        dnfCookies['access_token'] ??
+        '',
+    onSubLog: ctx.onSubLog,
+    sleep: ctx.sleep,
+  );
+}
+
+/// Default extensible dispatch registry mapping every [StepKind] to its handler.
+final Map<StepKind, ActivityStepHandler> defaultStepHandlers = {
+  StepKind.ams: _executeDirectRequestStep,
+  StepKind.ide: _executeDirectRequestStep,
+  StepKind.ceiba: _executeDirectRequestStep,
+  StepKind.http: _executeDirectRequestStep,
+  StepKind.ideBind: _executeIdeAutoBind,
+  StepKind.helperAct: _executeHelperActStep,
+  StepKind.chronicle: _executeChronicleStep,
+};
 
 Future<StepExecutionResult> executeActivityStep({
   required AccountProfile account,
@@ -564,102 +707,37 @@ Future<StepExecutionResult> executeActivityStep({
   RoleQueryProvider? roleProvider,
   SubLogCallback? onSubLog,
   SleepFn? sleep,
+  Map<StepKind, ActivityStepHandler>? stepHandlers,
 }) async {
   final sw = Stopwatch()..start();
   final timestamp = DateTime.now().toIso8601String();
+  final ctx = StepExecutionContext(
+    account: account,
+    activity: activity,
+    step: step,
+    fetcher: fetcher,
+    cookieResolver: cookieResolver,
+    stopwatch: sw,
+    timestamp: timestamp,
+    roleProvider: roleProvider,
+    onSubLog: onSubLog,
+    sleep: sleep,
+  );
 
   try {
-    if (step.kind == StepKind.ideBind) {
-      return await _executeIdeAutoBind(
-        account: account,
-        activity: activity,
-        step: step,
-        fetcher: fetcher,
-        cookieResolver: cookieResolver,
-        roleProvider: roleProvider,
+    final handler = stepHandlers?[step.kind] ?? defaultStepHandlers[step.kind];
+    if (handler == null) {
+      return ctx.result(
+        outcome: StepOutcome.error,
+        message: '未注册的步骤处理器：${step.kind.wireValue}',
       );
     }
-
-    if (step.kind == StepKind.helperAct) {
-      return await runHelperActAutomation(
-        account: account,
-        activityId: activity.id,
-        activityName: activity.name,
-        stepId: step.id,
-        stepName: step.name,
-        config: step.helperAct ?? const HelperActStepConfig(activityId: ''),
-        fetcher: fetcher,
-        onSubLog: onSubLog,
-        sleep: sleep,
-      );
-    }
-
-    if (step.kind == StepKind.chronicle) {
-      final dnfCookies = cookieResolver.getCookiesForUrl('https://dnf.qq.com/');
-      final dzhuCookies = cookieResolver.getCookiesForUrl('https://dzhu.qq.com/');
-      return await runChronicleAutomation(
-        account: account,
-        activityId: activity.id,
-        activityName: activity.name,
-        stepId: step.id,
-        stepName: step.name,
-        config: step.chronicle ?? const ChronicleStepConfig(),
-        fetcher: fetcher,
-        sessionOpenid: dzhuCookies['appOpenid'] ??
-            dzhuCookies['openid'] ??
-            dnfCookies['openid'] ??
-            '',
-        sessionAccessToken: dzhuCookies['accessToken'] ??
-            dzhuCookies['access_token'] ??
-            dnfCookies['access_token'] ??
-            '',
-        onSubLog: onSubLog,
-        sleep: sleep,
-      );
-    }
-
-    final built = buildStepRequest(
-      account: account,
-      activity: activity,
-      step: step,
-      cookieResolver: cookieResolver,
-    );
-    final response = await fetcher(
-      built.url,
-      method: built.method,
-      headers: built.headers,
-      body: built.body,
-      followRedirects: true,
-    );
-    final parsed =
-        parseTencentApiResponse(response.textUtf8(), response.statusCode);
-
-    return StepExecutionResult(
-      stepId: step.id,
-      stepName: step.name,
-      activityId: activity.id,
-      activityName: activity.name,
-      outcome: parsed.outcome,
-      retCode: parsed.retCode,
-      message: parsed.message,
-      rewards: parsed.rewards,
-      rawPreview: parsed.rawPreview,
-      durationMs: sw.elapsedMilliseconds,
-      timestamp: timestamp,
-    );
+    return await handler(ctx);
   } catch (e) {
-    return StepExecutionResult(
-      stepId: step.id,
-      stepName: step.name,
-      activityId: activity.id,
-      activityName: activity.name,
+    return ctx.result(
       outcome: StepOutcome.error,
-      retCode: null,
       message: '请求异常：$e',
-      rewards: const [],
       rawPreview: e.toString(),
-      durationMs: sw.elapsedMilliseconds,
-      timestamp: timestamp,
     );
   }
 }

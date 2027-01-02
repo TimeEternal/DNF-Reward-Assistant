@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../../data/services/protocol_utils.dart';
 import '../../../domain/models/activity_models.dart';
 import '../../core/expiry_date_picker.dart';
 import '../../core/theme/app_theme.dart';
@@ -492,15 +493,13 @@ class _StepEditDialogState extends State<_StepEditDialog> {
         _f1Ctrl.text = init.ide?.iChartId ?? '';
         _f2Ctrl.text = init.ide?.sIdeToken ?? '';
         _f3Ctrl.text = init.ide?.iSubChartId ?? '';
-        _endpointCtrl.text =
-            init.ide?.endpoint ?? 'https://x6m5.ams.game.qq.com/ide/';
+        _endpointCtrl.text = init.ide?.endpoint ?? kDefaultIdeBindEndpoint;
       case StepKind.ideBind:
         _f1Ctrl.text = init.ideBind?.queryChartId ?? '';
         _f2Ctrl.text = init.ideBind?.queryToken ?? '';
         _f3Ctrl.text =
             '${init.ideBind?.commitChartId ?? ''}:${init.ideBind?.commitToken ?? ''}';
-        _endpointCtrl.text =
-            init.ideBind?.endpoint ?? 'https://x6m5.ams.game.qq.com/ide/';
+        _endpointCtrl.text = init.ideBind?.endpoint ?? kDefaultIdeBindEndpoint;
       case StepKind.ceiba:
         _f1Ctrl.text = init.ceiba?.bizId ?? 'tgclub';
         _f2Ctrl.text = init.ceiba?.actId ?? '';
@@ -515,7 +514,7 @@ class _StepEditDialogState extends State<_StepEditDialog> {
         _f2Ctrl.text = init.helperAct?.routePrefix ?? 'treasure';
         _f3Ctrl.text = init.helperAct?.source ?? 'dz';
         _endpointCtrl.text =
-            init.helperAct?.baseUrl ?? 'https://dzhu.qq.com/zangyi/activity/act';
+            init.helperAct?.baseUrl ?? kDefaultHelperActEndpoint;
       case StepKind.chronicle:
         break;
     }
@@ -557,7 +556,7 @@ class _StepEditDialogState extends State<_StepEditDialog> {
           kind: StepKind.ide,
           ide: IdeStepConfig(
             endpoint: _endpointCtrl.text.trim().isEmpty
-                ? 'https://x6m5.ams.game.qq.com/ide/'
+                ? kDefaultIdeBindEndpoint
                 : _endpointCtrl.text.trim(),
             iChartId: _f1Ctrl.text.trim(),
             iSubChartId: _f3Ctrl.text.trim().isEmpty
@@ -574,7 +573,7 @@ class _StepEditDialogState extends State<_StepEditDialog> {
             kind: StepKind.ideBind,
             ideBind: IdeBindStepConfig(
               endpoint: _endpointCtrl.text.trim().isEmpty
-                  ? 'https://x6m5.ams.game.qq.com/ide/'
+                  ? kDefaultIdeBindEndpoint
                   : _endpointCtrl.text.trim(),
               queryChartId: _f1Ctrl.text.trim(),
               queryToken: _f2Ctrl.text.trim(),
@@ -602,7 +601,7 @@ class _StepEditDialogState extends State<_StepEditDialog> {
           kind: StepKind.helperAct,
           helperAct: HelperActStepConfig(
             baseUrl: _endpointCtrl.text.trim().isEmpty
-                ? 'https://dzhu.qq.com/zangyi/activity/act'
+                ? kDefaultHelperActEndpoint
                 : _endpointCtrl.text.trim(),
             activityId: _f1Ctrl.text.trim(),
             routePrefix: _f2Ctrl.text.trim().isEmpty

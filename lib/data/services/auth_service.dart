@@ -15,22 +15,28 @@ import 'gtk_utils.dart';
 import 'protocol_utils.dart';
 import 'response_parser.dart';
 
-const String kDnfHelperAppId = '1105742785';
-const String kDnfHelperVersionCode = '2104150001';
-const String kDnfHelperVersionName = '4.15.0';
+const String kDnfHelperAppId = kDnfHelperAppIdConst;
+const String kDnfHelperVersionCode = kDnfHelperClientVersionCode;
+const String kDnfHelperVersionName = kDnfHelperClientVersionName;
 const String kDnfHelperPackageName = 'com.tencent.gamehelper.dnf';
 const String kDnfHelperApkCertMd5 = 'f8cdcfe8b8e226916e466b454cc72d24';
 
 const String kDefaultQqConnectLoginUrl =
     'https://dnf.qq.com/cp/a20261102wegame/index.html';
 
-const String kAndroidWebViewUa =
-    'Mozilla/5.0 (Linux; Android 13; 23113RKC6C Build/TKQ1.220829.002; wv) '
-    'AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/134.0.0.0 Mobile Safari/537.36';
+const String kAndroidWebViewUa = kAndroidWebViewUserAgent;
 
-const String kDesktopChromeUa =
-    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
-    '(KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
+const String kDesktopChromeUa = kDesktopChromeUserAgent;
+
+final RegExp _authRedirectSchemeRe =
+    RegExp(r'^auth://tauth\.qq\.com', caseSensitive: false);
+final RegExp _httpPrefixRe = RegExp(r'^http://', caseSensitive: false);
+final RegExp _nonDigitRe = RegExp(r'\D');
+final RegExp _uinDigitsRe = RegExp(r'^\d{5,15}$');
+final RegExp _ptnickCookieRe = RegExp(r'^ptnick_(\d{5,15})$');
+final RegExp _helperExpiredMsgRe =
+    RegExp(r'过期|失效|登录|token', caseSensitive: false);
+final RegExp _pt4AuthCbRe = RegExp(r"ptui_auth_CB\('0','(https?://[^']+)'");
 
 const List<({String label, String url})> _checkDomains = [
   (label: 'dnf.qq.com', url: 'https://dnf.qq.com/'),
@@ -91,10 +97,7 @@ class OAuthTokenFragment {
 }
 
 OAuthTokenFragment? parseAuthRedirectFragment(String urlStr) {
-  if (!RegExp(
-    r'^auth://tauth\.qq\.com',
-    caseSensitive: false,
-  ).hasMatch(urlStr)) {
+  if (!_authRedirectSchemeRe.hasMatch(urlStr)) {
     return null;
   }
   final hashIdx = urlStr.indexOf('#');
@@ -197,10 +200,7 @@ class AuthService {
       }
       final rawFace = parsed['face']?.toString();
       final face = rawFace != null && rawFace.isNotEmpty
-          ? rawFace.replaceFirst(
-              RegExp(r'^http://', caseSensitive: false),
-              'https://',
-            )
+          ? rawFace.replaceFirst(_httpPrefixRe, 'https://')
           : null;
       return (
         nickName: nickName,
@@ -251,16 +251,16 @@ class AuthService {
     final formBody = Uri(queryParameters: params).query;
     final encryptedBody = xxteaEncrypt(
       Uint8List.fromList(utf8.encode(formBody)),
-      Uint8List.fromList(utf8.encode(kDnfHelperNetTeaKey)),
+      kDnfHelperNetTeaKeyBytes,
     );
     final res = await httpClient.fetch(
-      'https://api.dnfhelper.qq.com/user/login',
+      '$kDnfHelperNativeApiBase/user/login',
       method: 'POST',
       headers: const {
         'Content-Type': 'application/x-www-form-urlencoded',
         'Content-Encrypt': '1',
         'Accept-Encrypt': '1',
-        'User-Agent': 'GameHelper/$kDnfHelperVersionName Android',
+        'User-Agent': kDnfHelperNativeUserAgent,
       },
       bodyBytes: encryptedBody,
     );
@@ -317,10 +317,8 @@ class AuthService {
         if (newUserId.isEmpty || newToken.isEmpty) {
           return (ok: false, account: account, message: '静默续期未返回有效 token');
         }
-        final numericUin = (data['uin']?.toString() ?? '').replaceAll(
-          RegExp(r'\D'),
-          '',
-        );
+        final numericUin =
+            (data['uin']?.toString() ?? '').replaceAll(_nonDigitRe, '');
         final expectedUin = normalizeUin(helper.uin ?? account.uin);
         final refreshedUin = normalizeUin(numericUin);
         final sameIdentity = expectedUin != null && refreshedUin != null
@@ -452,7 +450,7 @@ class AuthService {
             code == -30001 ||
             code == 10001 ||
             code == 401 ||
-            RegExp(r'过期|失效|登录|token', caseSensitive: false).hasMatch(msg)) {
+            _helperExpiredMsgRe.hasMatch(msg)) {
           if (allowSilentRefresh) {
             final refreshed = await refreshHelperSessionSilently(account);
             if (refreshed.ok) {
@@ -537,9 +535,7 @@ class AuthService {
           headers: const {'Referer': 'https://xui.ptlogin2.qq.com/'},
         );
         final text = res.textUtf8();
-        final match = RegExp(
-          r"ptui_auth_CB\('0','(https?://[^']+)'",
-        ).firstMatch(text);
+        final match = _pt4AuthCbRe.firstMatch(text);
         final jumpUrl = match?.group(1);
         if (jumpUrl != null && jumpUrl.isNotEmpty) {
           await httpClient.fetch(
@@ -713,43 +709,29 @@ class AuthService {
   }
 
   Future<String?> _fetchHelperUniqueRoleId({
+    required String accountId,
     required String userId,
     required String token,
     required String uin,
     required String targetRoleId,
   }) async {
+    final nativeApi = HelperNativeApiClient(
+      fetcher: httpClient.fetch,
+      userId: userId,
+      token: token,
+      uin: uin,
+      accountId: accountId,
+      cGameId: kDnfHelperGameId,
+      subGameId: kDnfHelperGameId,
+      gameId: kDnfHelperGameId,
+    );
     final probes = <({String ep, Map<String, String> ex})>[
       (ep: '/game/mainroles', ex: const {}),
       (ep: '/game/allrolelistv2', ex: {'targetUserId': userId}),
     ];
     for (final p in probes) {
       try {
-        final body = Uri(
-          queryParameters: {
-            'userId': userId,
-            'token': token,
-            'cGameId': '1006',
-            'cCurrentGameId': '1006',
-            'gameId': '1006',
-            'cSystem': 'android',
-            'cClientVersionCode': kDnfHelperVersionCode,
-            'cClientVersionName': kDnfHelperVersionName,
-            'cRand': DateTime.now().millisecondsSinceEpoch.toString(),
-            if (uin.isNotEmpty) 'uin': uin,
-            ...p.ex,
-          },
-        ).query;
-        final res = await httpClient.fetch(
-          'https://api.dnfhelper.qq.com${p.ep}',
-          method: 'POST',
-          headers: {
-            'Clsq-Verify': buildClsqVerifyHeader(token, uin, userId),
-            'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-            'User-Agent': 'GameHelper/$kDnfHelperVersionName Android',
-          },
-          body: body,
-        );
-        final decoded = jsonDecode(res.textUtf8());
+        final decoded = await nativeApi.post(p.ep, p.ex, true);
         final resolved = extractUniqueRoleIdFromPayload(
           decoded,
           targetRoleId: targetRoleId,
@@ -826,22 +808,18 @@ class AuthService {
         final current = readAccount();
         final userId = data['userId'].toString();
         final token = data['token'].toString();
-        final numericUin = (data['uin']?.toString() ?? '').replaceAll(
-          RegExp(r'\D'),
-          '',
-        );
+        final numericUin =
+            (data['uin']?.toString() ?? '').replaceAll(_nonDigitRe, '');
         final rawAvatar = data['avatar']?.toString() ?? '';
         final resolvedAvatar = rawAvatar.isNotEmpty
-            ? rawAvatar.replaceFirst(
-                RegExp(r'^http://', caseSensitive: false),
-                'https://',
-              )
+            ? rawAvatar.replaceFirst(_httpPrefixRe, 'https://')
             : (numericUin.isNotEmpty ? getQqAvatarUrl(numericUin) : null);
 
         var resolvedUniqueRoleId = current.helperAuth?.uniqueRoleId ?? '';
         if (resolvedUniqueRoleId.isEmpty ||
             resolvedUniqueRoleId == current.roleId) {
           final fetched = await _fetchHelperUniqueRoleId(
+            accountId: current.id,
             userId: userId,
             token: token,
             uin: numericUin,
@@ -953,7 +931,7 @@ class AuthService {
     }
     if (detectedUin == null) {
       for (final c in allCookies) {
-        final m = RegExp(r'^ptnick_(\d{5,15})$').firstMatch(c.name);
+        final m = _ptnickCookieRe.firstMatch(c.name);
         if (m != null) {
           detectedUin = m.group(1);
           break;
@@ -1017,10 +995,9 @@ class AuthService {
       }
       final existingNumUin =
           (account.helperAuth?.uin != null &&
-              RegExp(r'^\d{5,15}$').hasMatch(account.helperAuth!.uin!))
+              _uinDigitsRe.hasMatch(account.helperAuth!.uin!))
           ? account.helperAuth!.uin
-          : ((account.uin != null &&
-                    RegExp(r'^\d{5,15}$').hasMatch(account.uin!))
+          : ((account.uin != null && _uinDigitsRe.hasMatch(account.uin!))
                 ? account.uin
                 : null);
       final resolvedUin = detectedUin ?? existingNumUin;

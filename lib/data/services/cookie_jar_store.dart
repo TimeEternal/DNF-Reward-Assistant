@@ -69,7 +69,31 @@ class CookieJarStore {
 
   final String? filePath;
   final Map<String, StoredCookie> _cookies = {};
+  final Map<String, Map<String, String>> _hostCookieCache = {};
+  int? _cacheValidUntilSec;
   Future<void> _writes = Future.value();
+
+  static final RegExp asciiCookieValueRe = RegExp(r'^[\x20-\x7e]*$');
+  static final RegExp cookieNameTokenRe =
+      RegExp(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$");
+  static final RegExp _nonDigitRe = RegExp(r'\D');
+
+  static String formatCookieHeader(Map<String, String> cookies) {
+    final parts = <String>[];
+    for (final entry in cookies.entries) {
+      if (entry.value.isNotEmpty &&
+          cookieNameTokenRe.hasMatch(entry.key) &&
+          asciiCookieValueRe.hasMatch(entry.value)) {
+        parts.add('${entry.key}=${entry.value}');
+      }
+    }
+    return parts.join('; ');
+  }
+
+  void _invalidateHostCache() {
+    _hostCookieCache.clear();
+    _cacheValidUntilSec = null;
+  }
 
   Future<void> load() async {
     final path = filePath;
@@ -87,6 +111,7 @@ class CookieJarStore {
             _cookies[c.key] = c;
           }
         }
+        _invalidateHostCache();
       }
     } catch (_) {
       // Ignore corrupt cookie file
@@ -111,11 +136,13 @@ class CookieJarStore {
   Future<void> replaceCookies(Iterable<StoredCookie> cookies) async {
     final previous = getAllCookies();
     _cookies.clear();
+    _invalidateHostCache();
     setCookies(cookies);
     try {
       await save();
     } catch (_) {
       _cookies.clear();
+      _invalidateHostCache();
       setCookies(previous);
       rethrow;
     }
@@ -136,6 +163,7 @@ class CookieJarStore {
     } else {
       _cookies[cookie.key] = cookie;
     }
+    _invalidateHostCache();
   }
 
   void setCookies(Iterable<StoredCookie> cookies) {
@@ -160,6 +188,7 @@ class CookieJarStore {
               : sevenDaysLater);
       if (c.value.isEmpty || (c.maxAge != null && c.maxAge! <= 0)) {
         _cookies.remove('${rawDomain.toLowerCase()}|$path|${c.name}');
+        _invalidateHostCache();
         continue;
       }
       setCookie(
@@ -189,8 +218,28 @@ class CookieJarStore {
 
   Map<String, String> getCookiesMapForUrl(String targetUrl) {
     final uri = Uri.tryParse(targetUrl);
-    final targetHost = uri?.host.toLowerCase() ?? 'dnf.qq.com';
-    final valid = _cookies.values.where((c) => !c.isExpired).toList();
+    final rawHost = uri?.host.toLowerCase() ?? '';
+    final targetHost = rawHost.isNotEmpty ? rawHost : 'dnf.qq.com';
+    final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+
+    if (_cacheValidUntilSec != null && nowSec > _cacheValidUntilSec!) {
+      _invalidateHostCache();
+    }
+    final cached = _hostCookieCache[targetHost];
+    if (cached != null) return Map<String, String>.from(cached);
+
+    final valid = <StoredCookie>[];
+    int? earliestExpiry;
+    for (final c in _cookies.values) {
+      final exp = c.expiresAtEpochSec;
+      if (exp != null) {
+        if (nowSec > exp) continue;
+        if (earliestExpiry == null || exp < earliestExpiry) {
+          earliestExpiry = exp;
+        }
+      }
+      valid.add(c);
+    }
 
     final map = <String, String>{};
     // 1. Broad .qq.com and dnf.qq.com cookies (least specific -> most specific)
@@ -200,13 +249,22 @@ class CookieJarStore {
       map[c.name] = c.value;
     }
     // 2. Target host cookies (highest priority; more specific domain wins)
-    final matchedTarget = valid.where((c) => c.matchesHost(targetHost)).toList()
-      ..sort(_compareDomainSpecificity);
-    for (final c in matchedTarget) {
-      map[c.name] = c.value;
+    if (targetHost != 'dnf.qq.com') {
+      final matchedTarget =
+          valid.where((c) => c.matchesHost(targetHost)).toList()
+            ..sort(_compareDomainSpecificity);
+      for (final c in matchedTarget) {
+        map[c.name] = c.value;
+      }
     }
+    _cacheValidUntilSec = earliestExpiry;
+    if (_hostCookieCache.length >= 64) _hostCookieCache.clear();
+    _hostCookieCache[targetHost] = Map<String, String>.unmodifiable(map);
     return map;
   }
+
+  String buildCookieHeaderForUrl(String url) =>
+      formatCookieHeader(getCookiesMapForUrl(url));
 
   Map<String, String> getCookiesForExactDomain(String domainKeyword) {
     final lower = domainKeyword.toLowerCase();
@@ -250,7 +308,7 @@ class CookieJarStore {
       }
     }
 
-    final cleanUin = (numericUin ?? '').replaceAll(RegExp(r'\D'), '');
+    final cleanUin = (numericUin ?? '').replaceAll(_nonDigitRe, '');
     final dzhuPairs = <String, String>{
       'acctype': qc.acctype,
       'openid': qc.openid,

@@ -6,6 +6,8 @@ import '../../core/theme/app_theme.dart';
 import 'account_picker.dart';
 
 class ChroniclePartnerDetails extends StatefulWidget {
+  static final RegExp _qqDigitsRe = RegExp(r'^\d{5,15}$');
+
   const ChroniclePartnerDetails({
     super.key,
     required this.controller,
@@ -131,7 +133,7 @@ class _ChroniclePartnerDetailsState extends State<ChroniclePartnerDetails> {
       final qq = matchingAccount?.uin ?? matchingAccount?.helperAuth?.uin;
       final hasQq =
           qq != null &&
-          RegExp(r'^\d{5,15}$').hasMatch(qq) &&
+          ChroniclePartnerDetails._qqDigitsRe.hasMatch(qq) &&
           detail != 'QQ $qq';
 
       return Container(

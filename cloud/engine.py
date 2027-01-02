@@ -13,15 +13,19 @@ import random
 import re
 import time
 import uuid
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from http.cookies import SimpleCookie
-from typing import Any, Awaitable, Callable, Optional
+from typing import Any, AsyncIterator, Awaitable, Callable, Optional
 from urllib.parse import quote, unquote, urlencode, urljoin, urlparse, parse_qs, urlunparse
 
-import httpx
+try:
+    import httpx
+except ImportError:  # pragma: no cover - allows stdlib-only unit test runs
+    httpx = None  # type: ignore[assignment]
 
-from storage import TZ_SHANGHAI, is_activity_expired, now_shanghai_iso
+from storage import TZ_SHANGHAI, is_activity_expired, normalize_step_kind, now_shanghai_iso
 
 K_DNF_QQ_CONNECT_APP_ID = "101491592"
 K_DNF_AMS_TARGET_QQ_APP_ID = "1107991855"
@@ -29,7 +33,10 @@ K_DNF_AMS_TARGET_QQ_APP_ID = "1107991855"
 K_DEFAULT_AMS_ENDPOINT = "https://comm.ams.game.qq.com/ams/ame/amesvr"
 K_DEFAULT_IDE_ENDPOINT = "https://comm.ams.game.qq.com/ide/"
 K_DEFAULT_IDE_BIND_ENDPOINT = "https://x6m5.ams.game.qq.com/ide/"
+K_DEFAULT_CEIBA_ENDPOINT = "https://agw.xinyue.qq.com/amp2.WPESrv/WPEIndex"
+K_DEFAULT_HELPER_ACT_ENDPOINT = "https://dzhu.qq.com/zangyi/activity/act"
 K_TENCENT_ACI_ROLE_URL = "https://comm.aci.game.qq.com/main"
+K_LEGACY_DAOJU_ACTIVITY_ID = "live-dnf-daoju-judou"
 
 K_DEFAULT_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -167,6 +174,74 @@ K_CHRONICLE_WEBVIEW_UA = (
 
 _COOKIE_NAME_RE = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
 _ASCII_VAL_RE = re.compile(r"^[\x20-\x7e]*$")
+_UIN_LEADING_O_RE = re.compile(r"^[oO]")
+_UIN_DIGITS_RE = re.compile(r"\d{5,15}")
+_HELPER_QC_PREFIX_RE = re.compile(r"^QC:", re.IGNORECASE)
+_LEADING_ZERO_OR_O_RE = re.compile(r"^[0o]+", re.IGNORECASE)
+_TEMPLATE_VAR_RE = re.compile(r"\{\{\s*([a-zA-Z0-9_]+)\s*\}\}")
+_WHITESPACE_RE = re.compile(r"\s+")
+_JSONP_WRAPPER_RE = re.compile(r"[A-Za-z0-9_$]+\s*\(\s*(\{[\s\S]*\})\s*\)")
+_GIFT_CONGRATS_RE = re.compile(r"恭喜您获得了(?:礼包|奖励|道具)?[：:]\s*([^,，!！\r\n]+)")
+_NO_GTK_MSG_RE = re.compile(r"no\s*g_tk", re.IGNORECASE)
+_NO_GTK_RAW_RE = re.compile(r'"msg"\s*:\s*"no\s*g_tk"', re.IGNORECASE)
+_ROLE_CHECK_ERR_RE = re.compile(r"角色校验错误")
+_GAME_LOGIN_TASK_RE = re.compile(r"登录游戏")
+_UNQUOTED_JS_KEY_RE = re.compile(r"([{,]\s*)([a-zA-Z_][a-zA-Z0-9_]*)(\s*:)")
+_TRAILING_JS_COMMA_RE = re.compile(r",\s*([}\]])")
+_ACI_AUTH_EXPIRED_RE = re.compile(r"未登录|登录态|重新登录")
+_ROLE_ID_DIGITS_RE = re.compile(r"\d{4,}")
+_POSITIVE_DIGITS_RE = re.compile(r"[0-9]+")
+_NON_DIGIT_RE = re.compile(r"\D")
+_HELPER_EXPIRED_MSG_RE = re.compile(r"过期|失效|登录|token", re.IGNORECASE)
+
+_CHR_CONTENT_BROWSE_RE = re.compile(r"(?:浏览|阅读).*(?:内容|文章|资讯)")
+_CHR_RANK_RE = re.compile(r"排行")
+_CHR_CIRCLE_RE = re.compile(r"圈子")
+_CHR_LIKE_RE = re.compile(r"点赞|点个赞")
+_CHR_SHARE_RE = re.compile(r"分享|周报")
+_CHR_WEEKREPORT_RE = re.compile(r"周报")
+_CHR_FEED_RE = re.compile(r"浏览|阅读|资讯|内容|动态")
+_CHR_SKIP_GAME_RE = re.compile(r"签到|地下城|登录游戏|在线|通关")
+_CHR_SIGN_RE = re.compile(r"签到")
+
+
+def create_shared_http_client(timeout: float = 20.0) -> Any:
+    """Create a pooled AsyncClient for reuse across scheduled runs, auth probes, and pushes."""
+    if httpx is None:
+        return None
+    return httpx.AsyncClient(
+        timeout=timeout,
+        limits=httpx.Limits(max_keepalive_connections=20, max_connections=40),
+    )
+
+
+@asynccontextmanager
+async def _managed_http_client(
+    client: Optional[httpx.AsyncClient],
+    *,
+    timeout: float = 20.0,
+) -> AsyncIterator[Any]:
+    if client is not None:
+        yield client
+        return
+    if httpx is None:
+        yield None
+        return
+    async with create_shared_http_client(timeout=timeout) as owned:
+        yield owned
+
+
+def uses_helper_auth(kind: str) -> bool:
+    return kind in ("chronicle", "helper_act")
+
+
+def is_legacy_daoju_step(activity: dict[str, Any], step: dict[str, Any]) -> bool:
+    act_id = str(activity.get("id") or "")
+    kind = normalize_step_kind(step.get("kind")) or str(step.get("kind") or "").lower()
+    return act_id == K_LEGACY_DAOJU_ACTIVITY_ID or (
+        kind == "ams"
+        and str((step.get("ams") or {}).get("sServiceType") or "").lower() == "djc"
+    )
 
 
 def compute_gtk(skey_or_pskey: str) -> int:
@@ -181,8 +256,8 @@ def compute_gtk(skey_or_pskey: str) -> int:
 def normalize_uin(raw_uin: Optional[str]) -> Optional[str]:
     if not raw_uin:
         return None
-    trimmed = re.sub(r"^[oO]", "", raw_uin.strip()).lstrip("0")
-    if re.fullmatch(r"\d{5,15}", trimmed):
+    trimmed = _UIN_LEADING_O_RE.sub("", raw_uin.strip()).lstrip("0")
+    if _UIN_DIGITS_RE.fullmatch(trimmed):
         return trimmed
     return None
 
@@ -191,9 +266,9 @@ def _normalize_helper_uin(raw_uin: Optional[str]) -> str:
     trimmed = str(raw_uin or "").strip()
     if not trimmed:
         return ""
-    if re.fullmatch(r"\d{5,15}", trimmed):
+    if _UIN_DIGITS_RE.fullmatch(trimmed):
         return trimmed
-    return re.sub(r"^QC:", "", trimmed, flags=re.IGNORECASE)
+    return _HELPER_QC_PREFIX_RE.sub("", trimmed)
 
 
 def pick_gtk_secret(cookies: dict[str, str]) -> Optional[str]:
@@ -205,8 +280,9 @@ def pick_gtk_secret(cookies: dict[str, str]) -> Optional[str]:
 
 
 def interpolate_template(text: str, variables: dict[str, str]) -> str:
-    return re.sub(
-        r"\{\{\s*([a-zA-Z0-9_]+)\s*\}\}",
+    if "{{" not in text:
+        return text
+    return _TEMPLATE_VAR_RE.sub(
         lambda m: variables.get(m.group(1), ""),
         text,
     )
@@ -281,10 +357,12 @@ class StoredCookie:
 
 
 class CookieJar:
-    """In-memory mirror of Dart CookieJarStore."""
+    """In-memory mirror of Dart CookieJarStore with per-host resolution caching."""
 
     def __init__(self, cookies: Optional[list[dict[str, Any]]] = None) -> None:
         self._cookies: dict[str, StoredCookie] = {}
+        self._host_cache: dict[str, dict[str, str]] = {}
+        self._cache_valid_until_sec: Optional[int] = None
         if cookies:
             for item in cookies:
                 if not isinstance(item, dict):
@@ -292,6 +370,19 @@ class CookieJar:
                 c = StoredCookie.from_json(item)
                 if c.name and c.domain and not c.is_expired:
                     self._cookies[c.key] = c
+
+    def _invalidate_cache(self) -> None:
+        self._host_cache.clear()
+        self._cache_valid_until_sec = None
+
+    @staticmethod
+    def format_cookie_header(cookies_map: dict[str, str]) -> str:
+        parts = [
+            f"{k}={v}"
+            for k, v in cookies_map.items()
+            if v and _COOKIE_NAME_RE.match(k) and _ASCII_VAL_RE.match(v)
+        ]
+        return "; ".join(parts)
 
     def export_cookies(self) -> list[dict[str, Any]]:
         return [c.to_json() for c in self._cookies.values() if not c.is_expired]
@@ -303,6 +394,7 @@ class CookieJar:
             self._cookies.pop(cookie.key, None)
         else:
             self._cookies[cookie.key] = cookie
+        self._invalidate_cache()
 
     def absorb_set_cookies(self, request_url: str, set_cookie_headers: list[str]) -> None:
         if not set_cookie_headers:
@@ -326,6 +418,7 @@ class CookieJar:
 
                 if not morsel.value or (max_age is not None and max_age <= 0):
                     self._cookies.pop(f"{raw_domain.lower()}|{raw_path}|{name}", None)
+                    self._invalidate_cache()
                     continue
 
                 exp = seven_days_later
@@ -361,7 +454,25 @@ class CookieJar:
     def get_cookies_map_for_url(self, target_url: str) -> dict[str, str]:
         parsed = urlparse(target_url)
         target_host = (parsed.hostname or "dnf.qq.com").lower()
-        valid = [c for c in self._cookies.values() if not c.is_expired]
+        now_sec = int(time.time())
+
+        if self._cache_valid_until_sec is not None and now_sec > self._cache_valid_until_sec:
+            self._invalidate_cache()
+        cached = self._host_cache.get(target_host)
+        if cached is not None:
+            return dict(cached)
+
+        valid: list[StoredCookie] = []
+        earliest_exp: Optional[int] = None
+        for c in self._cookies.values():
+            exp = c.expires_at_epoch_sec
+            if exp is not None:
+                if now_sec > exp:
+                    continue
+                if earliest_exp is None or exp < earliest_exp:
+                    earliest_exp = exp
+            valid.append(c)
+
         out: dict[str, str] = {}
 
         # 1. Broad .qq.com and dnf.qq.com cookies (least specific -> most specific)
@@ -371,19 +482,20 @@ class CookieJar:
             out[c.name] = c.value
 
         # 2. Target host cookies (highest priority; most specific wins)
-        matched = [c for c in valid if c.matches_host(target_host)]
-        matched.sort(key=self._domain_specificity_key)
-        for c in matched:
-            out[c.name] = c.value
+        if target_host != "dnf.qq.com":
+            matched = [c for c in valid if c.matches_host(target_host)]
+            matched.sort(key=self._domain_specificity_key)
+            for c in matched:
+                out[c.name] = c.value
+
+        self._cache_valid_until_sec = earliest_exp
+        if len(self._host_cache) >= 64:
+            self._host_cache.clear()
+        self._host_cache[target_host] = dict(out)
         return out
 
     def build_cookie_header_for_url(self, url: str) -> str:
-        merged = self.get_cookies_map_for_url(url)
-        parts = []
-        for k, v in merged.items():
-            if v and _COOKIE_NAME_RE.match(k) and _ASCII_VAL_RE.match(v):
-                parts.append(f"{k}={v}")
-        return "; ".join(parts)
+        return self.format_cookie_header(self.get_cookies_map_for_url(url))
 
 
 @dataclass
@@ -413,6 +525,8 @@ async def direct_fetch(
     follow_redirects: bool = True,
     max_redirects: int = 4,
 ) -> HttpResponseData:
+    if client is None:
+        raise RuntimeError("缺少 httpx 依赖，无法发起真实 HTTP 请求")
     current_url = url
     current_method = method.upper()
     current_body = body
@@ -471,87 +585,22 @@ async def direct_fetch(
 _AUTH_EXPIRED_CODES = {"101", "102", "100001", "100002", "-100001", "400001", "401"}
 _RATE_LIMIT_CODES = {"190001", "99999", "-9999", "429"}
 
-_AUTH_PATTERNS = [
-    re.compile(r"未登录"),
-    re.compile(r"登录态"),
-    re.compile(r"重新登录"),
-    re.compile(r"登录失效"),
-    re.compile(r"请先登录"),
-    re.compile(r"invalid.*skey", re.IGNORECASE),
-    re.compile(r"need.*login", re.IGNORECASE),
-]
+_AUTH_PATTERN_RE = re.compile(
+    r"未登录|登录态|重新登录|登录失效|请先登录|invalid.*skey|need.*login",
+    re.IGNORECASE,
+)
 
-_ALREADY_CLAIMED_PATTERNS = [
-    re.compile(p)
-    for p in (
-        r"已领取",
-        r"已经领取",
-        r"重复领取",
-        r"领取过",
-        r"已签到",
-        r"已经签到",
-        r"今日已",
-        r"已达上限",
-        r"达到上限",
-        r"不能重复",
-        r"已兑换",
-        r"已参与",
-        r"已用完",
-        r"次数已用完",
-        r"已耗尽",
-    )
-]
+_ALREADY_CLAIMED_PATTERN_RE = re.compile(
+    r"已领取|已经领取|重复领取|领取过|已签到|已经签到|今日已|已达上限|达到上限|不能重复|已兑换|已参与|已用完|次数已用完|已耗尽"
+)
 
-_NOT_QUALIFIED_PATTERNS = [
-    re.compile(p)
-    for p in (
-        r"未绑定",
-        r"尚未绑定",
-        r"先绑定",
-        r"绑定大区",
-        r"绑定角色",
-        r"资格不足",
-        r"无资格",
-        r"没有资格",
-        r"不满足",
-        r"未满足",
-        r"尚未.*登录游戏",
-        r"未登录游戏",
-        r"次数不足",
-        r"积分不足",
-        r"未达到",
-        r"活动已结束",
-        r"活动结束",
-        r"领取已结束",
-        r"已结束",
-        r"不在活动时间",
-        r"已过期",
-        r"尚未开始",
-        r"尚未加入",
-        r"未加入",
-        r"请先加入",
-        r"请先于",
-        r"请先领取",
-        r"请先完成",
-        r"尚未完成",
-        r"尚未达成",
-        r"未达成",
-        r"未完成",
-    )
-]
+_NOT_QUALIFIED_PATTERN_RE = re.compile(
+    r"未绑定|尚未绑定|先绑定|绑定大区|绑定角色|资格不足|无资格|没有资格|不满足|未满足|尚未.*登录游戏|未登录游戏|次数不足|积分不足|未达到|活动已结束|活动结束|领取已结束|已结束|不在活动时间|已过期|尚未开始|尚未加入|未加入|请先加入|请先于|请先领取|请先完成|尚未完成|尚未达成|未达成|未完成"
+)
 
-_RATE_LIMIT_PATTERNS = [
-    re.compile(p)
-    for p in (
-        r"系统繁忙",
-        r"请求频繁",
-        r"操作频繁",
-        r"操作太快",
-        r"稍后再试",
-        r"活动太火爆",
-        r"拥挤",
-    )
-]
+_RATE_LIMIT_PATTERN_RE = re.compile(
+    r"系统繁忙|请求频繁|操作频繁|操作太快|稍后再试|活动太火爆|拥挤"
+)
 
 _REWARD_DIRECT_KEYS = (
     "sPackageName",
@@ -579,7 +628,7 @@ def parse_loose_json(raw_text: str) -> Optional[dict[str, Any]]:
         pass
 
     # Handle Tencent JSONP wrappers like: try{miloJsonpCb_12345({...});}catch(e){}
-    jsonp_match = re.search(r"[A-Za-z0-9_$]+\s*\(\s*(\{[\s\S]*\})\s*\)", trimmed)
+    jsonp_match = _JSONP_WRAPPER_RE.search(trimmed)
     if jsonp_match:
         try:
             parsed = json.loads(jsonp_match.group(1))
@@ -654,10 +703,11 @@ class ParsedApiResponse:
     message: str
     rewards: list[str]
     raw_preview: str
+    data: Optional[dict[str, Any]] = None
 
 
 def parse_tencent_api_response(raw_text: str, http_status: int) -> ParsedApiResponse:
-    normalized = re.sub(r"\s+", " ", raw_text).strip()
+    normalized = _WHITESPACE_RE.sub(" ", raw_text).strip()
     raw_preview = normalized[:320]
 
     if http_status in (401, 403):
@@ -732,27 +782,26 @@ def parse_tencent_api_response(raw_text: str, http_status: int) -> ParsedApiResp
 
     rewards = _collect_rewards(effective_data)
     if not rewards:
-        gift_match = re.search(r"恭喜您获得了(?:礼包|奖励|道具)?[：:]\s*([^,，!！\r\n]+)", message)
+        gift_match = _GIFT_CONGRATS_RE.search(message)
         if gift_match and gift_match.group(1).strip():
             rewards.append(gift_match.group(1).strip())
 
     raw_top_msg = _read_str(effective_data, ("msg", "sMsg", "message")) or ""
-    if re.search(r"no\s*g_tk", raw_top_msg, re.IGNORECASE) or re.search(
-        r'"msg"\s*:\s*"no\s*g_tk"', raw_text, re.IGNORECASE
-    ):
+    if _NO_GTK_MSG_RE.search(raw_top_msg) or _NO_GTK_RAW_RE.search(raw_text):
         return ParsedApiResponse(
             outcome="auth_expired",
             ret_code=effective_code or "-3",
             message="老版道聚城需传统 QQ 登录态 (skey/g_tk)，请在客户端重新同步登录态",
             rewards=[],
             raw_preview=raw_preview,
+            data=effective_data,
         )
 
-    is_role_check_err = bool(re.search(r"角色校验错误", message))
-    is_game_login_task = bool(re.search(r"登录游戏", message))
+    is_role_check_err = bool(_ROLE_CHECK_ERR_RE.search(message))
+    is_game_login_task = bool(_GAME_LOGIN_TASK_RE.search(message))
     if not is_role_check_err and not is_game_login_task:
-        if (effective_code is not None and effective_code in _AUTH_EXPIRED_CODES) or any(
-            p.search(message) for p in _AUTH_PATTERNS
+        if (effective_code is not None and effective_code in _AUTH_EXPIRED_CODES) or bool(
+            _AUTH_PATTERN_RE.search(message)
         ):
             return ParsedApiResponse(
                 outcome="auth_expired",
@@ -760,10 +809,11 @@ def parse_tencent_api_response(raw_text: str, http_status: int) -> ParsedApiResp
                 message=message,
                 rewards=[],
                 raw_preview=raw_preview,
+                data=effective_data,
             )
 
-    if (effective_code is not None and effective_code in _RATE_LIMIT_CODES) or any(
-        p.search(message) for p in _RATE_LIMIT_PATTERNS
+    if (effective_code is not None and effective_code in _RATE_LIMIT_CODES) or bool(
+        _RATE_LIMIT_PATTERN_RE.search(message)
     ):
         return ParsedApiResponse(
             outcome="rate_limited",
@@ -771,24 +821,27 @@ def parse_tencent_api_response(raw_text: str, http_status: int) -> ParsedApiResp
             message=message,
             rewards=[],
             raw_preview=raw_preview,
+            data=effective_data,
         )
 
-    if any(p.search(message) for p in _ALREADY_CLAIMED_PATTERNS):
+    if _ALREADY_CLAIMED_PATTERN_RE.search(message):
         return ParsedApiResponse(
             outcome="already_claimed",
             ret_code=effective_code,
             message=message,
             rewards=[],
             raw_preview=raw_preview,
+            data=effective_data,
         )
 
-    if any(p.search(message) for p in _NOT_QUALIFIED_PATTERNS):
+    if _NOT_QUALIFIED_PATTERN_RE.search(message):
         return ParsedApiResponse(
             outcome="not_qualified",
             ret_code=effective_code,
             message=message,
             rewards=[],
             raw_preview=raw_preview,
+            data=effective_data,
         )
 
     if effective_code in ("0", "200"):
@@ -799,6 +852,7 @@ def parse_tencent_api_response(raw_text: str, http_status: int) -> ParsedApiResp
             message=f"{message}{suffix}",
             rewards=rewards,
             raw_preview=raw_preview,
+            data=effective_data,
         )
 
     return ParsedApiResponse(
@@ -807,6 +861,7 @@ def parse_tencent_api_response(raw_text: str, http_status: int) -> ParsedApiResp
         message=message,
         rewards=[],
         raw_preview=raw_preview,
+        data=effective_data,
     )
 
 
@@ -857,8 +912,8 @@ def _parse_js_object_literal(raw_text: str) -> Optional[dict[str, Any]]:
         buf.append(ch)
         i += 1
 
-    normalized = re.sub(r'([{,]\s*)([a-zA-Z_][a-zA-Z0-9_]*)(\s*:)', r'\1"\2"\3', "".join(buf))
-    normalized = re.sub(r",\s*([}\]])", r"\1", normalized)
+    normalized = _UNQUOTED_JS_KEY_RE.sub(r'\1"\2"\3', "".join(buf))
+    normalized = _TRAILING_JS_COMMA_RE.sub(r"\1", normalized)
     try:
         parsed = json.loads(normalized)
         if isinstance(parsed, dict):
@@ -869,7 +924,7 @@ def _parse_js_object_literal(raw_text: str) -> Optional[dict[str, Any]]:
 
 
 def parse_dnf_role_result(raw_text: str, area_id: str) -> dict[str, Any]:
-    compact = re.sub(r"\s+", " ", raw_text).strip()
+    compact = _WHITESPACE_RE.sub(" ", raw_text).strip()
     raw_preview = compact[:400]
     obj = _parse_js_object_literal(raw_text)
     if obj is None:
@@ -886,7 +941,7 @@ def parse_dnf_role_result(raw_text: str, area_id: str) -> dict[str, Any]:
         ret_code = -1
     msg = str(obj.get("msg") or "").strip()
 
-    if ret_code == -1019 or re.search(r"未登录|登录态|重新登录", msg):
+    if ret_code == -1019 or _ACI_AUTH_EXPIRED_RE.search(msg):
         return {
             "ok": False,
             "areaId": area_id,
@@ -940,7 +995,7 @@ def parse_dnf_role_result(raw_text: str, area_id: str) -> dict[str, Any]:
     segments = [s for s in role_msg.split("|") if s.strip()]
     roles: list[dict[str, str]] = []
     first_tokens = segments[0].strip().split() if segments else []
-    start_idx = 0 if len(first_tokens) >= 2 and re.fullmatch(r"\d{4,}", first_tokens[0]) else 1
+    start_idx = 0 if len(first_tokens) >= 2 and _ROLE_ID_DIGITS_RE.fullmatch(first_tokens[0]) else 1
 
     for idx in range(start_idx, len(segments)):
         parts = segments[idx].strip().split()
@@ -1014,7 +1069,7 @@ async def fetch_dnf_roles(
         secret = pick_gtk_secret(merged)
         if secret:
             query_params["g_tk"] = str(compute_gtk(secret))
-        cookie_header = "; ".join(f"{k}={v}" for k, v in merged.items() if v)
+        cookie_header = CookieJar.format_cookie_header(merged)
 
     target_url = f"{K_TENCENT_ACI_ROLE_URL}?{urlencode(query_params)}"
     headers = {"Referer": "https://dnf.qq.com/"}
@@ -1042,17 +1097,279 @@ def _build_template_vars(
     cookies: dict[str, str],
     gtk: Optional[int],
 ) -> dict[str, str]:
+    helper = account.get("helperAuth") if isinstance(account.get("helperAuth"), dict) else {}
     return {
         "uin": str(account.get("uin") or ""),
         "area": str(account.get("areaId") or ""),
         "areaId": str(account.get("areaId") or ""),
+        "areaName": str(account.get("areaName") or ""),
         "roleId": str(account.get("roleId") or ""),
         "roleName": str(account.get("roleName") or ""),
         "skey": cookies.get("skey") or "",
         "p_skey": cookies.get("p_skey") or "",
+        "openid": cookies.get("openid") or str(helper.get("openid") or ""),
+        "access_token": cookies.get("access_token") or str(helper.get("accessToken") or ""),
+        "appid": cookies.get("appid") or K_DNF_QQ_CONNECT_APP_ID,
         "g_tk": str(gtk) if gtk is not None else "",
         "timestamp": str(int(time.time() * 1000)),
     }
+
+
+def _interpolate_dynamic(node: Any, vars_map: dict[str, str]) -> Any:
+    if isinstance(node, str):
+        return interpolate_template(node, vars_map)
+    if isinstance(node, dict):
+        return {str(k): _interpolate_dynamic(v, vars_map) for k, v in node.items()}
+    if isinstance(node, list):
+        return [_interpolate_dynamic(item, vars_map) for item in node]
+    return node
+
+
+StepRequestBuilder = Callable[
+    [dict[str, Any], dict[str, Any], dict[str, Any], CookieJar],
+    dict[str, Any],
+]
+
+
+def _build_ams_request(
+    account: dict[str, Any],
+    activity: dict[str, Any],
+    cfg: dict[str, Any],
+    cookie_jar: CookieJar,
+) -> dict[str, Any]:
+    act_url = str(activity.get("url") or "").strip()
+    base_url = str(cfg.get("endpoint") or "").strip() or K_DEFAULT_AMS_ENDPOINT
+    referer = str(cfg.get("referer") or "").strip() or act_url or "https://dnf.qq.com/"
+    cookies = cookie_jar.get_cookies_map_for_url(base_url)
+    gtk_secret = pick_gtk_secret(cookies)
+    gtk = compute_gtk(gtk_secret) if gtk_secret else None
+    vars_map = _build_template_vars(account, cookies, gtk)
+
+    svc = interpolate_template(str(cfg.get("sServiceType") or "") or "dnf", vars_map)
+    act_id = interpolate_template(str(cfg.get("iActivityId") or ""), vars_map)
+    query = {
+        "ameVersion": "0.3",
+        "sServiceType": svc,
+        "iActivityId": act_id,
+        "sServiceDepartment": "group_k",
+        "sSDID": "",
+        "isXhrPost": "true",
+    }
+    if isinstance(cfg.get("queryParams"), dict):
+        for k, v in cfg["queryParams"].items():
+            query[str(k)] = interpolate_template(str(v), vars_map)
+
+    form: dict[str, str] = {
+        "iActivityId": act_id,
+        "iFlowId": interpolate_template(str(cfg.get("iFlowId") or ""), vars_map),
+        "sServiceType": svc,
+        "xhr": "1",
+        "xhrPostKey": f"xhr_{int(time.time() * 1000)}",
+        "isXhrPost": "true",
+    }
+    if gtk is not None:
+        form["g_tk"] = str(gtk)
+    area_id = str(account.get("areaId") or "")
+    if area_id:
+        form["sArea"] = area_id
+    if isinstance(cfg.get("extraParams"), dict):
+        for k, v in cfg["extraParams"].items():
+            form[str(k)] = interpolate_template(str(v), vars_map)
+
+    return {
+        "url": f"{base_url}?{urlencode(query)}",
+        "method": "POST",
+        "headers": {
+            "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+            "X-Requested-With": "XMLHttpRequest",
+            "Referer": referer,
+            "Origin": _extract_origin(referer),
+            "User-Agent": K_DEFAULT_UA,
+        },
+        "body": urlencode(form),
+    }
+
+
+def _build_ide_request(
+    account: dict[str, Any],
+    activity: dict[str, Any],
+    cfg: dict[str, Any],
+    cookie_jar: CookieJar,
+) -> dict[str, Any]:
+    act_url = str(activity.get("url") or "").strip()
+    base_url = str(cfg.get("endpoint") or "").strip() or K_DEFAULT_IDE_ENDPOINT
+    referer = str(cfg.get("referer") or "").strip() or act_url or "https://dnf.qq.com/"
+    cookies = cookie_jar.get_cookies_map_for_url(base_url)
+    gtk_secret = pick_gtk_secret(cookies)
+    gtk = compute_gtk(gtk_secret) if gtk_secret else None
+    vars_map = _build_template_vars(account, cookies, gtk)
+
+    parsed_u = urlparse(base_url)
+    if isinstance(cfg.get("queryParams"), dict) and cfg["queryParams"]:
+        merged_q = {k: v[-1] for k, v in parse_qs(parsed_u.query, keep_blank_values=True).items()}
+        for k, v in cfg["queryParams"].items():
+            merged_q[str(k)] = interpolate_template(str(v), vars_map)
+        base_url = urlunparse(parsed_u._replace(query=urlencode(merged_q)))
+
+    i_chart = interpolate_template(str(cfg.get("iChartId") or ""), vars_map)
+    i_sub = interpolate_template(
+        str(cfg.get("iSubChartId") or "") or str(cfg.get("iChartId") or ""),
+        vars_map,
+    )
+    eas_url_raw = str(cfg.get("easUrl") or "") or referer
+    form = {
+        "iChartId": i_chart,
+        "iSubChartId": i_sub,
+        "sIdeToken": interpolate_template(str(cfg.get("sIdeToken") or ""), vars_map),
+        "e_code": "0",
+        "g_code": "0",
+        "eas_url": quote(eas_url_raw, safe=""),
+        "eas_refer": quote(referer, safe=""),
+    }
+    if cookies.get("openid") and cookies.get("access_token"):
+        form["needGopenid"] = "1"
+        form["isPreengage"] = "1"
+    if gtk is not None:
+        form["g_tk"] = str(gtk)
+    if isinstance(cfg.get("extraParams"), dict):
+        for k, v in cfg["extraParams"].items():
+            form[str(k)] = interpolate_template(str(v), vars_map)
+
+    return {
+        "url": base_url,
+        "method": "POST",
+        "headers": {
+            "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+            "X-Requested-With": "XMLHttpRequest",
+            "Referer": referer,
+            "Origin": _extract_origin(referer),
+            "User-Agent": K_DEFAULT_UA,
+        },
+        "body": urlencode(form),
+    }
+
+
+def _build_ceiba_request(
+    account: dict[str, Any],
+    activity: dict[str, Any],
+    cfg: dict[str, Any],
+    cookie_jar: CookieJar,
+) -> dict[str, Any]:
+    act_url = str(activity.get("url") or "").strip()
+    base_endpoint = str(cfg.get("endpoint") or "").strip() or K_DEFAULT_CEIBA_ENDPOINT
+    referer = str(cfg.get("referer") or "").strip() or act_url or "https://act.xinyue.qq.com/"
+    cookies = cookie_jar.get_cookies_map_for_url(base_endpoint)
+    gtk_secret = pick_gtk_secret(cookies)
+    gtk = compute_gtk(gtk_secret) if gtk_secret else None
+    vars_map = _build_template_vars(account, cookies, gtk)
+
+    headers: dict[str, str] = {
+        "Content-Type": "application/json; charset=UTF-8",
+        "T-MODE": "true",
+        "Referer": referer,
+        "Origin": _extract_origin(referer),
+        "User-Agent": K_DEFAULT_UA,
+    }
+    if cookies.get("openid") and cookies.get("access_token"):
+        headers["T-OPENID"] = cookies["openid"]
+        headers["T-APPID"] = cookies.get("appid") or K_DNF_QQ_CONNECT_APP_ID
+        headers["T-ACCESS-TOKEN"] = cookies["access_token"]
+        headers["T-ACCOUNT-TYPE"] = cookies.get("acctype") or "qc"
+    elif cookies.get("uin") and cookies.get("skey"):
+        headers["T-OPENID"] = _LEADING_ZERO_OR_O_RE.sub("", cookies["uin"])
+        headers["T-APPID"] = ""
+        headers["T-ACCESS-TOKEN"] = cookies["skey"]
+        headers["T-ACCOUNT-TYPE"] = "qq"
+
+    inner_data: dict[str, Any] = {"ceiba_plat_id": "android"}
+    if isinstance(cfg.get("extraData"), dict):
+        inner_data.update(_interpolate_dynamic(cfg["extraData"], vars_map))
+
+    act_id = interpolate_template(str(cfg.get("actId") or ""), vars_map)
+    flow_id = interpolate_template(str(cfg.get("flowId") or ""), vars_map)
+    biz_id = interpolate_template(str(cfg.get("bizId") or "") or "tgclub", vars_map)
+    payload = {
+        "biz_id": biz_id,
+        "act_id": act_id,
+        "flow_id": flow_id,
+        "data": json.dumps(inner_data, ensure_ascii=False),
+    }
+    parsed_u = urlparse(base_endpoint)
+    merged_q = {k: v[-1] for k, v in parse_qs(parsed_u.query, keep_blank_values=True).items()}
+    merged_q["flowId"] = flow_id
+    merged_q["actId"] = act_id
+    target_url = urlunparse(parsed_u._replace(query=urlencode(merged_q)))
+
+    return {
+        "url": target_url,
+        "method": "POST",
+        "headers": headers,
+        "body": json.dumps(payload, ensure_ascii=False),
+    }
+
+
+def _build_http_request(
+    account: dict[str, Any],
+    activity: dict[str, Any],
+    cfg: dict[str, Any],
+    cookie_jar: CookieJar,
+) -> dict[str, Any]:
+    act_url = str(activity.get("url") or "").strip()
+    raw_url = str(cfg.get("url") or "")
+    cookies = cookie_jar.get_cookies_map_for_url(raw_url)
+    gtk_secret = pick_gtk_secret(cookies)
+    gtk = compute_gtk(gtk_secret) if gtk_secret else None
+    vars_map = _build_template_vars(account, cookies, gtk)
+
+    target_url = interpolate_template(raw_url, vars_map)
+    referer = interpolate_template(
+        str(cfg.get("referer") or "").strip() or act_url or "https://dnf.qq.com/",
+        vars_map,
+    )
+    headers = {
+        "Referer": referer,
+        "Origin": _extract_origin(referer),
+        "User-Agent": K_DEFAULT_UA,
+    }
+    if isinstance(cfg.get("headers"), dict):
+        for k, v in cfg["headers"].items():
+            headers[str(k)] = interpolate_template(str(v), vars_map)
+
+    method = str(cfg.get("method") or "POST").upper()
+    body: Optional[str] = None
+    if method in ("POST", "PUT", "PATCH"):
+        body_type = str(cfg.get("bodyType") or "none")
+        raw_body = cfg.get("body")
+        if body_type == "form" and isinstance(raw_body, dict):
+            form = {str(k): interpolate_template(str(v), vars_map) for k, v in raw_body.items()}
+            body = urlencode(form)
+            headers.setdefault("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+        elif body_type == "json":
+            if isinstance(raw_body, str):
+                body = interpolate_template(raw_body, vars_map)
+            elif isinstance(raw_body, dict):
+                body = json.dumps(
+                    _interpolate_dynamic(raw_body, vars_map),
+                    ensure_ascii=False,
+                )
+            headers.setdefault("Content-Type", "application/json; charset=UTF-8")
+        elif body_type == "raw" and isinstance(raw_body, str):
+            body = interpolate_template(raw_body, vars_map)
+
+    return {
+        "url": target_url,
+        "method": method,
+        "headers": headers,
+        "body": body,
+    }
+
+
+STEP_REQUEST_BUILDERS: dict[str, tuple[str, StepRequestBuilder]] = {
+    "ams": ("ams", _build_ams_request),
+    "ide": ("ide", _build_ide_request),
+    "ceiba": ("ceiba", _build_ceiba_request),
+    "http": ("http", _build_http_request),
+}
 
 
 def build_step_request(
@@ -1061,212 +1378,14 @@ def build_step_request(
     step: dict[str, Any],
     cookie_jar: CookieJar,
 ) -> dict[str, Any]:
-    kind = str(step.get("kind") or "").lower()
-    act_url = str(activity.get("url") or "").strip()
-
-    if kind == "ams" and isinstance(step.get("ams"), dict):
-        cfg = step["ams"]
-        base_url = str(cfg.get("endpoint") or "").strip() or K_DEFAULT_AMS_ENDPOINT
-        referer = str(cfg.get("referer") or "").strip() or act_url or "https://dnf.qq.com/"
-        cookies = cookie_jar.get_cookies_map_for_url(base_url)
-        gtk_secret = pick_gtk_secret(cookies)
-        gtk = compute_gtk(gtk_secret) if gtk_secret else None
-        vars_map = _build_template_vars(account, cookies, gtk)
-
-        svc = str(cfg.get("sServiceType") or "") or "dnf"
-        query = {
-            "ameVersion": "0.3",
-            "sServiceType": interpolate_template(svc, vars_map),
-            "iActivityId": interpolate_template(str(cfg.get("iActivityId") or ""), vars_map),
-            "sServiceDepartment": "group_k",
-            "sSDID": "",
-            "isXhrPost": "true",
-        }
-        if isinstance(cfg.get("queryParams"), dict):
-            for k, v in cfg["queryParams"].items():
-                query[str(k)] = interpolate_template(str(v), vars_map)
-
-        form: dict[str, str] = {
-            "iActivityId": interpolate_template(str(cfg.get("iActivityId") or ""), vars_map),
-            "iFlowId": interpolate_template(str(cfg.get("iFlowId") or ""), vars_map),
-            "sServiceType": interpolate_template(svc, vars_map),
-            "xhr": "1",
-            "xhrPostKey": f"xhr_{int(time.time() * 1000)}",
-            "isXhrPost": "true",
-        }
-        if gtk is not None:
-            form["g_tk"] = str(gtk)
-        area_id = str(account.get("areaId") or "")
-        if area_id:
-            form["sArea"] = area_id
-        if isinstance(cfg.get("extraParams"), dict):
-            for k, v in cfg["extraParams"].items():
-                form[str(k)] = interpolate_template(str(v), vars_map)
-
-        return {
-            "url": f"{base_url}?{urlencode(query)}",
-            "method": "POST",
-            "headers": {
-                "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-                "X-Requested-With": "XMLHttpRequest",
-                "Referer": referer,
-                "Origin": _extract_origin(referer),
-                "User-Agent": K_DEFAULT_UA,
-            },
-            "body": urlencode(form),
-        }
-
-    if kind == "ide" and isinstance(step.get("ide"), dict):
-        cfg = step["ide"]
-        base_url = str(cfg.get("endpoint") or "").strip() or K_DEFAULT_IDE_ENDPOINT
-        referer = str(cfg.get("referer") or "").strip() or act_url or "https://dnf.qq.com/"
-        cookies = cookie_jar.get_cookies_map_for_url(base_url)
-        gtk_secret = pick_gtk_secret(cookies)
-        gtk = compute_gtk(gtk_secret) if gtk_secret else None
-        vars_map = _build_template_vars(account, cookies, gtk)
-
-        parsed_u = urlparse(base_url)
-        if isinstance(cfg.get("queryParams"), dict) and cfg["queryParams"]:
-            merged_q = {k: v[-1] for k, v in parse_qs(parsed_u.query, keep_blank_values=True).items()}
-            for k, v in cfg["queryParams"].items():
-                merged_q[str(k)] = interpolate_template(str(v), vars_map)
-            base_url = urlunparse(parsed_u._replace(query=urlencode(merged_q)))
-
-        i_chart = interpolate_template(str(cfg.get("iChartId") or ""), vars_map)
-        i_sub = interpolate_template(str(cfg.get("iSubChartId") or "") or str(cfg.get("iChartId") or ""), vars_map)
-        eas_url_raw = str(cfg.get("easUrl") or "") or referer
-        form = {
-            "iChartId": i_chart,
-            "iSubChartId": i_sub,
-            "sIdeToken": interpolate_template(str(cfg.get("sIdeToken") or ""), vars_map),
-            "e_code": "0",
-            "g_code": "0",
-            "eas_url": quote(eas_url_raw, safe=""),
-            "eas_refer": quote(referer, safe=""),
-        }
-        if cookies.get("openid") and cookies.get("access_token"):
-            form["needGopenid"] = "1"
-            form["isPreengage"] = "1"
-        if gtk is not None:
-            form["g_tk"] = str(gtk)
-        if isinstance(cfg.get("extraParams"), dict):
-            for k, v in cfg["extraParams"].items():
-                form[str(k)] = interpolate_template(str(v), vars_map)
-
-        return {
-            "url": base_url,
-            "method": "POST",
-            "headers": {
-                "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-                "X-Requested-With": "XMLHttpRequest",
-                "Referer": referer,
-                "Origin": _extract_origin(referer),
-                "User-Agent": K_DEFAULT_UA,
-            },
-            "body": urlencode(form),
-        }
-
-    if kind == "ceiba" and isinstance(step.get("ceiba"), dict):
-        cfg = step["ceiba"]
-        base_endpoint = (
-            str(cfg.get("endpoint") or "").strip()
-            or "https://agw.xinyue.qq.com/amp2.WPESrv/WPEIndex"
-        )
-        referer = str(cfg.get("referer") or "").strip() or act_url or "https://act.xinyue.qq.com/"
-        cookies = cookie_jar.get_cookies_map_for_url(base_endpoint)
-
-        headers: dict[str, str] = {
-            "Content-Type": "application/json; charset=UTF-8",
-            "T-MODE": "true",
-            "Referer": referer,
-            "Origin": _extract_origin(referer),
-            "User-Agent": K_DEFAULT_UA,
-        }
-        if cookies.get("openid") and cookies.get("access_token"):
-            headers["T-OPENID"] = cookies["openid"]
-            headers["T-APPID"] = cookies.get("appid") or K_DNF_QQ_CONNECT_APP_ID
-            headers["T-ACCESS-TOKEN"] = cookies["access_token"]
-            headers["T-ACCOUNT-TYPE"] = cookies.get("acctype") or "qc"
-        elif cookies.get("uin") and cookies.get("skey"):
-            headers["T-OPENID"] = re.sub(r"^[0o]+", "", cookies["uin"], flags=re.IGNORECASE)
-            headers["T-APPID"] = ""
-            headers["T-ACCESS-TOKEN"] = cookies["skey"]
-            headers["T-ACCOUNT-TYPE"] = "qq"
-
-        inner_data: dict[str, Any] = {"ceiba_plat_id": "android"}
-        if isinstance(cfg.get("extraData"), dict):
-            inner_data.update(cfg["extraData"])
-
-        act_id = str(cfg.get("actId") or "")
-        flow_id = str(cfg.get("flowId") or "")
-        payload = {
-            "biz_id": str(cfg.get("bizId") or "") or "tgclub",
-            "act_id": act_id,
-            "flow_id": flow_id,
-            "data": json.dumps(inner_data, ensure_ascii=False),
-        }
-        parsed_u = urlparse(base_endpoint)
-        merged_q = {k: v[-1] for k, v in parse_qs(parsed_u.query, keep_blank_values=True).items()}
-        merged_q["flowId"] = flow_id
-        merged_q["actId"] = act_id
-        target_url = urlunparse(parsed_u._replace(query=urlencode(merged_q)))
-
-        return {
-            "url": target_url,
-            "method": "POST",
-            "headers": headers,
-            "body": json.dumps(payload, ensure_ascii=False),
-        }
-
-    if kind == "http" and isinstance(step.get("http"), dict):
-        cfg = step["http"]
-        raw_url = str(cfg.get("url") or "")
-        cookies = cookie_jar.get_cookies_map_for_url(raw_url)
-        gtk_secret = pick_gtk_secret(cookies)
-        gtk = compute_gtk(gtk_secret) if gtk_secret else None
-        vars_map = _build_template_vars(account, cookies, gtk)
-
-        target_url = interpolate_template(raw_url, vars_map)
-        referer = interpolate_template(
-            str(cfg.get("referer") or "").strip() or act_url or "https://dnf.qq.com/",
-            vars_map,
-        )
-        headers = {
-            "Referer": referer,
-            "Origin": _extract_origin(referer),
-            "User-Agent": K_DEFAULT_UA,
-        }
-        if isinstance(cfg.get("headers"), dict):
-            for k, v in cfg["headers"].items():
-                headers[str(k)] = interpolate_template(str(v), vars_map)
-
-        method = str(cfg.get("method") or "POST").upper()
-        body: Optional[str] = None
-        if method == "POST":
-            body_type = str(cfg.get("bodyType") or "none")
-            raw_body = cfg.get("body")
-            if body_type == "form" and isinstance(raw_body, dict):
-                form = {str(k): interpolate_template(str(v), vars_map) for k, v in raw_body.items()}
-                body = urlencode(form)
-                headers.setdefault("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
-            elif body_type == "json":
-                if isinstance(raw_body, str):
-                    body = interpolate_template(raw_body, vars_map)
-                elif isinstance(raw_body, dict):
-                    body = json.dumps(
-                        {str(k): interpolate_template(str(v), vars_map) for k, v in raw_body.items()},
-                        ensure_ascii=False,
-                    )
-                headers.setdefault("Content-Type", "application/json; charset=UTF-8")
-            elif body_type == "raw" and isinstance(raw_body, str):
-                body = interpolate_template(raw_body, vars_map)
-
-        return {
-            "url": target_url,
-            "method": method,
-            "headers": headers,
-            "body": body,
-        }
+    raw_kind = str(step.get("kind") or "").lower()
+    kind = normalize_step_kind(raw_kind) or raw_kind
+    entry = STEP_REQUEST_BUILDERS.get(kind)
+    if entry is not None:
+        cfg_key, builder = entry
+        cfg = step.get(cfg_key)
+        if isinstance(cfg, dict):
+            return builder(account, activity, cfg, cookie_jar)
 
     raise ValueError(f'步骤 "{step.get("name")}" 缺少对应类型 ({kind}) 的配置')
 
@@ -1403,7 +1522,7 @@ def _content_objects(value: Any) -> list[dict[str, Any]]:
 
 def _content_positive_id(value: Any) -> Optional[str]:
     text = str(value) if value is not None else ""
-    if re.fullmatch(r"[0-9]+", text) and 0 < int(text) <= 2**63 - 1:
+    if _POSITIVE_DIGITS_RE.fullmatch(text) and 0 < int(text) <= 2**63 - 1:
         return text
     return None
 
@@ -1590,6 +1709,240 @@ async def _browse_chronicle_content(
         return False
 
 
+def _make_step_result(
+    *,
+    step_id: str,
+    step_name: str,
+    activity_id: str,
+    activity_name: str,
+    outcome: str,
+    message: str,
+    t0: float,
+    timestamp: str,
+    ret_code: Optional[str] = None,
+    rewards: Optional[list[str]] = None,
+    raw_preview: str = "",
+) -> dict[str, Any]:
+    return {
+        "stepId": step_id,
+        "stepName": step_name,
+        "activityId": activity_id,
+        "activityName": activity_name,
+        "outcome": outcome,
+        "retCode": ret_code,
+        "message": message,
+        "rewards": list(rewards) if rewards else [],
+        "rawPreview": raw_preview,
+        "durationMs": int((time.monotonic() - t0) * 1000),
+        "timestamp": timestamp,
+    }
+
+
+def derive_helper_device_id(account_id: str, user_id: str) -> str:
+    return hashlib.sha256(
+        f"dnf-helper-native:{account_id}:{user_id}".encode("utf-8")
+    ).hexdigest()[:32]
+
+
+class _HelperApiClient:
+    """Shared DNF Helper native/yoyo/peak protocol client eliminating duplicated signing & headers."""
+
+    def __init__(
+        self,
+        *,
+        client: Any,
+        cookie_jar: CookieJar,
+        account: dict[str, Any],
+        helper: dict[str, Any],
+        c_game_id: str = K_CHRONICLE_GAME_ID,
+        sub_game_id: Optional[str] = None,
+        native_game_id: str = K_CHRONICLE_GAME_ID,
+    ) -> None:
+        self.client = client
+        self.cookie_jar = cookie_jar
+        self.user_id = str(helper.get("userId") or "").strip()
+        self.token = str(helper.get("token") or "").strip()
+        self.uin = _normalize_helper_uin(helper.get("uin") or account.get("uin"))
+        self.s_partition = str(account.get("areaId") or "").strip()
+        self.s_role_id = str(account.get("roleId") or "").strip()
+        self.unique_role_id = str(helper.get("uniqueRoleId") or "").strip() or self.s_role_id
+        self.c_game_id = c_game_id
+        self.sub_game_id = (
+            sub_game_id
+            or str(helper.get("cGameId") or "").strip()
+            or K_CHRONICLE_SUB_GAME_ID
+        )
+        self.native_game_id = native_game_id
+        account_id = str(account.get("id") or "default")
+        self.device_id = derive_helper_device_id(account_id, self.user_id)
+        self.verify_header = build_clsq_verify_header(self.token, self.uin, self.user_id)
+
+        dnf_cookies = cookie_jar.get_cookies_map_for_url("https://dnf.qq.com/")
+        dzhu_cookies = cookie_jar.get_cookies_map_for_url("https://dzhu.qq.com/")
+        self.app_openid = (
+            str(helper.get("openid") or "").strip()
+            or dzhu_cookies.get("appOpenid")
+            or dzhu_cookies.get("openid")
+            or dnf_cookies.get("openid")
+            or ""
+        ).strip()
+        self.access_token = (
+            str(helper.get("accessToken") or "").strip()
+            or dzhu_cookies.get("accessToken")
+            or dzhu_cookies.get("access_token")
+            or dnf_cookies.get("access_token")
+            or ""
+        ).strip()
+
+        kc_parts = ["acctype=qc"]
+        if self.uin:
+            kc_parts.append(f"uin=o0{self.uin}")
+        if self.app_openid:
+            kc_parts.extend([
+                f"openid={self.app_openid}",
+                f"openId={self.app_openid}",
+                f"appOpenid={self.app_openid}",
+                f"appOpenId={self.app_openid}",
+            ])
+        if self.access_token:
+            kc_parts.extend([
+                f"access_token={self.access_token}",
+                f"accessToken={self.access_token}",
+            ])
+        kc_parts.extend([f"appid={K_CHRONICLE_APP_ID}", f"appId={K_CHRONICLE_APP_ID}"])
+        kc_cookie_hdr = "; ".join(kc_parts) if (self.app_openid and self.access_token) else ""
+
+        self.yoyo_headers: dict[str, str] = {
+            "Clsq-Verify": self.verify_header,
+            "Referer": "https://dzhu.qq.com/fe/dnf/calculation4.0/",
+            "Origin": "https://dzhu.qq.com",
+            "User-Agent": K_CHRONICLE_WEBVIEW_UA,
+        }
+        if kc_cookie_hdr:
+            self.yoyo_headers["Cookie"] = kc_cookie_hdr
+
+    async def native_post(
+        self,
+        sub_path: str,
+        extra: Optional[dict[str, str]] = None,
+        *,
+        skip_empty: bool = False,
+    ) -> dict[str, Any]:
+        payload: dict[str, str] = {
+            "userId": self.user_id,
+            "token": self.token,
+            "cGameId": self.c_game_id,
+            "cCurrentGameId": self.sub_game_id,
+            "cDeviceId": self.device_id,
+            "cChannelId": "2",
+            "gameId": self.native_game_id,
+            "cLoginType": "1",
+            "cSystem": "android",
+            "cClientVersionCode": K_CHRONICLE_VERSION_CODE,
+            "cClientVersionName": K_CHRONICLE_VERSION_NAME,
+            "cRand": str(int(time.time() * 1000)),
+            "uin": self.uin,
+        }
+        if extra:
+            payload.update(extra)
+        encoded_items = {k: v for k, v in payload.items() if v} if skip_empty else payload
+        res = await direct_fetch(
+            self.client,
+            self.cookie_jar,
+            f"{K_NATIVE_API_BASE}{sub_path}",
+            method="POST",
+            headers={
+                "Clsq-Verify": self.verify_header,
+                "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+                "User-Agent": f"GameHelper/{K_CHRONICLE_VERSION_NAME} Android",
+            },
+            body=urlencode(encoded_items),
+        )
+        decoded = parse_loose_json(res.text_utf8())
+        return decoded if isinstance(decoded, dict) else {"returnCode": -1, "returnMsg": res.text_utf8()[:200]}
+
+    def build_peak_fo(self) -> dict[str, str]:
+        fo: dict[str, str] = {
+            "userId": self.user_id,
+            "gameId": K_CHRONICLE_GAME_ID,
+            "sPartition": self.s_partition,
+            "sRoleId": self.s_role_id,
+            "game_code": "dnf",
+            "token": self.token,
+            "uin": self.uin,
+            "uniqueRoleId": self.unique_role_id,
+            "openid": "",
+        }
+        if self.app_openid:
+            fo["appOpenid"] = self.app_openid
+        if self.access_token:
+            fo["accessToken"] = self.access_token
+        return fo
+
+    def build_base_fo(self) -> dict[str, str]:
+        fo = self.build_peak_fo()
+        fo.update({
+            "cGameId": self.sub_game_id,
+            "cCurrentGameId": self.sub_game_id,
+            "cSystem": "android",
+            "cClientVersionCode": K_CHRONICLE_VERSION_CODE,
+            "cClientVersionName": K_CHRONICLE_VERSION_NAME,
+        })
+        return fo
+
+    async def yoyo_post(
+        self,
+        sub_path: str,
+        extra: Optional[dict[str, str]] = None,
+        *,
+        referer: Optional[str] = None,
+    ) -> dict[str, Any]:
+        path = f"/yoyo{sub_path}"
+        payload = self.build_base_fo()
+        if extra:
+            payload.update(extra)
+        payload["cRand"] = str(int(time.time() * 1000))
+        payload["tghappid"] = K_CHRONICLE_TGH_APP_ID
+        sig = sign_chronicle_request("POST", path, payload)
+        body = urlencode({**payload, "sig": sig})
+        headers = {
+            **self.yoyo_headers,
+            "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+        }
+        if referer:
+            headers["Referer"] = referer
+        res = await direct_fetch(
+            self.client,
+            self.cookie_jar,
+            f"{K_YOYO_BASE}{sub_path}",
+            method="POST",
+            headers=headers,
+            body=body,
+        )
+        decoded = parse_loose_json(res.text_utf8())
+        return decoded if isinstance(decoded, dict) else {"returnCode": -1, "returnMsg": res.text_utf8()[:200]}
+
+    async def peak_get(self, sub_path: str, extra: Optional[dict[str, str]] = None) -> dict[str, Any]:
+        path = f"/peak{sub_path}"
+        query = self.build_peak_fo()
+        if extra:
+            query.update(extra)
+        query["appidTask"] = K_CHRONICLE_APP_ID_TASK
+        query["cRand"] = str(int(time.time() * 1000))
+        query["tghappid"] = K_CHRONICLE_TGH_APP_ID
+        sig = sign_chronicle_request("GET", path, query)
+        qs = urlencode({**query, "sig": sig})
+        res = await direct_fetch(
+            self.client,
+            self.cookie_jar,
+            f"{K_PEAK_BASE}{sub_path}?{qs}",
+            method="GET",
+            headers=self.yoyo_headers,
+        )
+        decoded = parse_loose_json(res.text_utf8())
+        return decoded if isinstance(decoded, dict) else {"code": -1, "msg_err": res.text_utf8()[:200]}
+
+
 async def run_chronicle_automation(
     *,
     account: dict[str, Any],
@@ -1609,115 +1962,34 @@ async def run_chronicle_automation(
     token = str(helper.get("token") or "").strip() if helper else ""
 
     if not helper or not user_id or not token:
-        return {
-            "stepId": step_id,
-            "stepName": step_name,
-            "activityId": activity_id,
-            "activityName": activity_name,
-            "outcome": "not_qualified",
-            "retCode": "NO_HELPER_TOKEN",
-            "message": "尚未配置 DNF 助手凭据（userId / token），请先在客户端重新「QQ 一码双登」后托管",
-            "rewards": [],
-            "rawPreview": "missing helperAuth.userId or helperAuth.token",
-            "durationMs": int((time.monotonic() - t0) * 1000),
-            "timestamp": timestamp,
-        }
-
-    uin = _normalize_helper_uin(helper.get("uin") or account.get("uin"))
-    s_partition = str(account.get("areaId") or "").strip()
-    s_role_id = str(account.get("roleId") or "").strip()
-    unique_role_id = str(helper.get("uniqueRoleId") or "").strip() or s_role_id
-
-    dnf_cookies = cookie_jar.get_cookies_map_for_url("https://dnf.qq.com/")
-    dzhu_cookies = cookie_jar.get_cookies_map_for_url("https://dzhu.qq.com/")
-    app_openid = (
-        str(helper.get("openid") or "").strip()
-        or dzhu_cookies.get("appOpenid")
-        or dzhu_cookies.get("openid")
-        or dnf_cookies.get("openid")
-        or ""
-    ).strip()
-    access_token = (
-        str(helper.get("accessToken") or "").strip()
-        or dzhu_cookies.get("accessToken")
-        or dzhu_cookies.get("access_token")
-        or dnf_cookies.get("access_token")
-        or ""
-    ).strip()
-
-    kc_parts = ["acctype=qc"]
-    if uin:
-        kc_parts.append(f"uin=o0{uin}")
-    if app_openid:
-        kc_parts.extend(
-            [
-                f"openid={app_openid}",
-                f"openId={app_openid}",
-                f"appOpenid={app_openid}",
-                f"appOpenId={app_openid}",
-            ]
+        return _make_step_result(
+            step_id=step_id,
+            step_name=step_name,
+            activity_id=activity_id,
+            activity_name=activity_name,
+            outcome="not_qualified",
+            ret_code="NO_HELPER_TOKEN",
+            message="尚未配置 DNF 助手凭据（userId / token），请先在客户端重新「QQ 一码双登」后托管",
+            raw_preview="missing helperAuth.userId or helperAuth.token",
+            t0=t0,
+            timestamp=timestamp,
         )
-    if access_token:
-        kc_parts.extend([f"access_token={access_token}", f"accessToken={access_token}"])
-    kc_parts.extend([f"appid={K_CHRONICLE_APP_ID}", f"appId={K_CHRONICLE_APP_ID}"])
-    kc_cookie_hdr = "; ".join(kc_parts) if (app_openid and access_token) else ""
 
-    base_headers: dict[str, str] = {
-        "Clsq-Verify": build_clsq_verify_header(token, uin, user_id),
-        "Referer": "https://dzhu.qq.com/fe/dnf/calculation4.0/",
-        "Origin": "https://dzhu.qq.com",
-        "User-Agent": K_CHRONICLE_WEBVIEW_UA,
-    }
-    if kc_cookie_hdr:
-        base_headers["Cookie"] = kc_cookie_hdr
-
-    sub_game_id = str(helper.get("cGameId") or "").strip() or K_CHRONICLE_SUB_GAME_ID
-    account_id = str(account.get("id") or "default")
-    native_client_id = hashlib.sha256(
-        f"dnf-helper-native:{account_id}:{user_id}".encode("utf-8")
-    ).hexdigest()[:32]
-
-    async def native_post(sub_path: str, extra: Optional[dict[str, str]] = None) -> dict[str, Any]:
-        payload: dict[str, str] = {
-            "userId": user_id,
-            "token": token,
-            "cGameId": K_CHRONICLE_GAME_ID,
-            "cCurrentGameId": sub_game_id,
-            "cDeviceId": native_client_id,
-            "cChannelId": "2",
-            "gameId": K_CHRONICLE_GAME_ID,
-            "cLoginType": "1",
-            "cSystem": "android",
-            "cClientVersionCode": K_CHRONICLE_VERSION_CODE,
-            "cClientVersionName": K_CHRONICLE_VERSION_NAME,
-            "cRand": str(int(time.time() * 1000)),
-            "uin": uin,
-        }
-        if extra:
-            payload.update(extra)
-        res = await direct_fetch(
-            client,
-            cookie_jar,
-            f"{K_NATIVE_API_BASE}{sub_path}",
-            method="POST",
-            headers={
-                "Clsq-Verify": build_clsq_verify_header(token, uin, user_id),
-                "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-                "User-Agent": f"GameHelper/{K_CHRONICLE_VERSION_NAME} Android",
-            },
-            body=urlencode(payload),
-        )
-        text = res.text_utf8()
-        try:
-            decoded = json.loads(text)
-            if isinstance(decoded, dict):
-                return decoded
-        except Exception:
-            pass
-        return {"returnCode": -1, "returnMsg": text[:200]}
+    helper_api = _HelperApiClient(
+        client=client,
+        cookie_jar=cookie_jar,
+        account=account,
+        helper=helper,
+    )
+    s_role_id = helper_api.s_role_id
+    sub_game_id = helper_api.sub_game_id
+    access_token = helper_api.access_token
+    native_post = helper_api.native_post
+    yoyo_post = helper_api.yoyo_post
+    peak_get = helper_api.peak_get
 
     # Resolve 10-digit Assistant uniqueRoleId if needed
-    if not unique_role_id or unique_role_id == s_role_id:
+    if not helper_api.unique_role_id or helper_api.unique_role_id == s_role_id:
         for ep, ex in (
             ("/game/mainroles", {}),
             ("/game/allrolelistv2", {"targetUserId": user_id}),
@@ -1727,98 +1999,13 @@ async def run_chronicle_automation(
                 role_res = await native_post(ep, ex)
                 resolved = extract_unique_role_id_from_payload(role_res, target_role_id=s_role_id)
                 if resolved and resolved != s_role_id:
-                    unique_role_id = resolved
+                    helper_api.unique_role_id = resolved
                     if on_sub_log:
-                        on_sub_log("info", f"编年有礼 4.0：已自动解析助手 uniqueRoleId={unique_role_id}")
+                        on_sub_log("info", f"编年有礼 4.0：已自动解析助手 uniqueRoleId={resolved}")
                     break
             except Exception:
                 pass
-
-    def build_peak_fo() -> dict[str, str]:
-        fo: dict[str, str] = {
-            "userId": user_id,
-            "gameId": K_CHRONICLE_GAME_ID,
-            "sPartition": s_partition,
-            "sRoleId": s_role_id,
-            "game_code": "dnf",
-            "token": token,
-            "uin": uin,
-            "uniqueRoleId": unique_role_id,
-            "openid": "",
-        }
-        if app_openid:
-            fo["appOpenid"] = app_openid
-        if access_token:
-            fo["accessToken"] = access_token
-        return fo
-
-    def build_base_fo() -> dict[str, str]:
-        fo = build_peak_fo()
-        fo.update(
-            {
-                "cGameId": sub_game_id,
-                "cCurrentGameId": sub_game_id,
-                "cSystem": "android",
-                "cClientVersionCode": K_CHRONICLE_VERSION_CODE,
-                "cClientVersionName": K_CHRONICLE_VERSION_NAME,
-            }
-        )
-        return fo
-
-    async def yoyo_post(sub_path: str, extra: Optional[dict[str, str]] = None) -> dict[str, Any]:
-        path = f"/yoyo{sub_path}"
-        payload = build_base_fo()
-        if extra:
-            payload.update(extra)
-        payload["cRand"] = str(int(time.time() * 1000))
-        payload["tghappid"] = K_CHRONICLE_TGH_APP_ID
-        sig = sign_chronicle_request("POST", path, payload)
-        body = urlencode({**payload, "sig": sig})
-        res = await direct_fetch(
-            client,
-            cookie_jar,
-            f"{K_YOYO_BASE}{sub_path}",
-            method="POST",
-            headers={
-                **base_headers,
-                "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-            },
-            body=body,
-        )
-        text = res.text_utf8()
-        try:
-            decoded = json.loads(text)
-            if isinstance(decoded, dict):
-                return decoded
-        except Exception:
-            pass
-        return {"returnCode": -1, "returnMsg": text[:200]}
-
-    async def peak_get(sub_path: str, extra: Optional[dict[str, str]] = None) -> dict[str, Any]:
-        path = f"/peak{sub_path}"
-        query = build_peak_fo()
-        if extra:
-            query.update(extra)
-        query["appidTask"] = K_CHRONICLE_APP_ID_TASK
-        query["cRand"] = str(int(time.time() * 1000))
-        query["tghappid"] = K_CHRONICLE_TGH_APP_ID
-        sig = sign_chronicle_request("GET", path, query)
-        qs = urlencode({**query, "sig": sig})
-        res = await direct_fetch(
-            client,
-            cookie_jar,
-            f"{K_PEAK_BASE}{sub_path}?{qs}",
-            method="GET",
-            headers=base_headers,
-        )
-        text = res.text_utf8()
-        try:
-            decoded = json.loads(text)
-            if isinstance(decoded, dict):
-                return decoded
-        except Exception:
-            pass
-        return {"code": -1, "msg_err": text[:200]}
+    unique_role_id = helper_api.unique_role_id
 
     cached_moment_id: Optional[str] = None
 
@@ -1842,7 +2029,7 @@ async def run_chronicle_automation(
 
     def is_content_browse_task(task: dict[str, Any]) -> bool:
         return _as_int(task.get("mActionId")) == 43 or bool(
-            re.search(r"(?:浏览|阅读).*(?:内容|文章|资讯)", str(task.get("name") or ""))
+            _CHR_CONTENT_BROWSE_RE.search(str(task.get("name") or ""))
         )
 
     async def execute_native_behavior(task: dict[str, Any]) -> bool:
@@ -1854,7 +2041,7 @@ async def run_chronicle_automation(
                 native_post, K_CHRONICLE_GAME_ID, sub_game_id, on_sub_log,
             ):
                 return False
-        elif re.search(r"排行", name):
+        elif _CHR_RANK_RE.search(name):
             loc_res = await yoyo_post("/share/getalllocations")
             prof_res = await yoyo_post("/share/getlbsprofessionlist", {"gameId": K_CHRONICLE_GAME_ID})
             loc_list = loc_res.get("data") if isinstance(loc_res.get("data"), list) else []
@@ -1881,7 +2068,7 @@ async def run_chronicle_automation(
                     "info",
                     f"编年行为[查看地区排行榜] => code={code}, ret={rank_res.get('returnCode') or rank_res.get('result') or 'ok'}",
                 )
-        elif action_id == "045" or re.search(r"圈子", name):
+        elif action_id == "045" or _CHR_CIRCLE_RE.search(name):
             reco = await native_post(
                 "/circle/getrecocirclelist",
                 {"userId": user_id, "gameId": sub_game_id, "dstType": "1"},
@@ -1928,7 +2115,7 @@ async def run_chronicle_automation(
                     f"detailRet={detail.get('returnCode') or detail.get('result') or 'ok'}, "
                     f"feedRet={feed_res.get('returnCode') or feed_res.get('result') or 'ok'}",
                 )
-        elif re.search(r"点赞|点个赞", name):
+        elif _CHR_LIKE_RE.search(name):
             mid = await fetch_sample_moment_id()
             like_params = {"roleId": s_role_id, "type": "1"}
             if mid is not None:
@@ -1939,11 +2126,11 @@ async def run_chronicle_automation(
                     "info",
                     f"编年行为[动态点赞] => momentId={mid or 'default'}, ret={like_res.get('returnCode') or like_res.get('result') or 'ok'}",
                 )
-        elif re.search(r"分享|周报", name):
+        elif _CHR_SHARE_RE.search(name):
             share_res = await native_post(
                 "/user/sharecallback",
                 {
-                    "source": "weekreport" if re.search(r"周报", name) else "moment",
+                    "source": "weekreport" if _CHR_WEEKREPORT_RE.search(name) else "moment",
                     "action": "1",
                     "id": action_id or "1",
                 },
@@ -1953,7 +2140,7 @@ async def run_chronicle_automation(
                     "info",
                     f"编年行为[分享回调:{name}] => ret={share_res.get('returnCode') or share_res.get('result') or 'ok'}",
                 )
-        elif re.search(r"浏览|阅读|资讯|内容|动态", name):
+        elif _CHR_FEED_RE.search(name):
             mid = await fetch_sample_moment_id()
             if mid is not None:
                 det = await native_post("/moment/detail", {"momentId": mid})
@@ -2030,7 +2217,7 @@ async def run_chronicle_automation(
                 if _as_int(t.get("mStatus")) == 0
                 and str(t.get("mActionId") or "").strip()
                 and str(t.get("mActionId") or "").strip() != "001"
-                and not re.search(r"签到|地下城|登录游戏|在线|通关", str(t.get("name") or ""))
+                and not _CHR_SKIP_GAME_RE.search(str(t.get("name") or ""))
             ]
             content_reported = False
             for t in unfinished:
@@ -2076,7 +2263,7 @@ async def run_chronicle_automation(
                 m_aid = str(t.get("mActionId") or "")
                 m_status = _as_int(t.get("mStatus"))
                 m_exp = _as_int(t.get("mExp")) or 0
-                is_sign = m_aid == "001" or bool(re.search(r"签到", name))
+                is_sign = m_aid == "001" or bool(_CHR_SIGN_RE.search(name))
 
                 if m_aid and (m_status == 2 or (is_sign and m_status == 0)):
                     ex_params = {"actionId": m_aid, "accType": "qc"}
@@ -2403,7 +2590,7 @@ async def _execute_ide_auto_bind(
             "timestamp": timestamp,
         }
 
-    query_json = parse_loose_json(query_text) or {}
+    query_json = parsed_q.data if isinstance(parsed_q.data, dict) else (parse_loose_json(query_text) or {})
     j_data = query_json.get("jData") if isinstance(query_json.get("jData"), dict) else None
     bind_data = (
         (j_data.get("bindarea") if j_data and isinstance(j_data.get("bindarea"), dict) else None)
@@ -2618,6 +2805,27 @@ def _find_matching_exchange_item(
     return None
 
 
+_DEFAULT_CURRENCY_KEYS = ("stone", "point", "points", "score", "coin")
+_DEFAULT_REMAIN_TIMES_KEYS = ("remainTimes", "leftTimes", "lotteryTimes")
+_DEFAULT_DIRECT_TASK_TYPES = {"share", "sign", "daily_sign", "visit", "browse_page"}
+
+
+def _read_first_int(
+    obj: dict[str, Any],
+    preferred_key: Optional[str],
+    fallbacks: tuple[str, ...],
+) -> Optional[int]:
+    if preferred_key:
+        val = _as_int(obj.get(preferred_key))
+        if val is not None:
+            return val
+    for k in fallbacks:
+        val = _as_int(obj.get(k))
+        if val is not None:
+            return val
+    return None
+
+
 async def run_helper_act_automation(
     *,
     account: dict[str, Any],
@@ -2638,22 +2846,20 @@ async def run_helper_act_automation(
     token = str(helper.get("token") or "").strip()
 
     if not user_id or not token:
-        return {
-            "stepId": step_id,
-            "stepName": step_name,
-            "activityId": activity_id,
-            "activityName": activity_name,
-            "outcome": "not_qualified",
-            "retCode": "NO_HELPER_TOKEN",
-            "message": "尚未配置 DNF 助手凭据（userId / token），请先在客户端完成「QQ 一码双登」",
-            "rewards": [],
-            "rawPreview": "missing helperAuth.userId or helperAuth.token",
-            "durationMs": int((time.monotonic() - t0) * 1000),
-            "timestamp": timestamp,
-        }
+        return _make_step_result(
+            step_id=step_id,
+            step_name=step_name,
+            activity_id=activity_id,
+            activity_name=activity_name,
+            outcome="not_qualified",
+            ret_code="NO_HELPER_TOKEN",
+            message="尚未配置 DNF 助手凭据（userId / token），请先在客户端完成「QQ 一码双登」",
+            raw_preview="missing helperAuth.userId or helperAuth.token",
+            t0=t0,
+            timestamp=timestamp,
+        )
 
-    uin = _normalize_helper_uin(helper.get("uin") or account.get("uin"))
-    base_url = str(config.get("baseUrl") or "https://dzhu.qq.com/zangyi/activity/act").strip()
+    base_url = str(config.get("baseUrl") or K_DEFAULT_HELPER_ACT_ENDPOINT).strip()
     route_prefix = str(config.get("routePrefix") or "treasure").strip()
     act_param_id = str(config.get("activityId") or "").strip()
     source = str(config.get("source") or "dz").strip()
@@ -2670,41 +2876,34 @@ async def run_helper_act_automation(
     auto_exchange = config.get("autoExchange", True) is not False
     truncate_exchange = config.get("truncateExchange", True) is not False
     currency_name = str(config.get("currencyName") or "灵石").strip()
+    currency_field = str(config.get("currencyField") or "").strip() or None
+    remain_times_field = str(config.get("remainTimesField") or "").strip() or None
+    actions_map = config.get("actions") if isinstance(config.get("actions"), dict) else {}
+    extra_params_cfg = config.get("extraParams") if isinstance(config.get("extraParams"), dict) else {}
+    raw_direct_types = config.get("directCompleteTaskTypes")
+    direct_task_types = (
+        {str(t).strip().lower() for t in raw_direct_types if str(t).strip()}
+        if isinstance(raw_direct_types, list) and raw_direct_types
+        else _DEFAULT_DIRECT_TASK_TYPES
+    )
     catalog = config.get("exchangeCatalog") if isinstance(config.get("exchangeCatalog"), list) else []
 
-    area_id = str(account.get("areaId") or "").strip()
-    role_id = str(account.get("roleId") or "").strip() or str(helper.get("uniqueRoleId") or "").strip()
-    verify_header = build_clsq_verify_header(token, uin, user_id)
+    helper_api = _HelperApiClient(
+        client=client,
+        cookie_jar=cookie_jar,
+        account=account,
+        helper=helper,
+        c_game_id=c_game_id,
+        sub_game_id=sub_game_id,
+        native_game_id=sub_game_id,
+    )
+    uin = helper_api.uin
+    verify_header = helper_api.verify_header
+    area_id = helper_api.s_partition
+    role_id = helper_api.s_role_id or helper_api.unique_role_id
 
     async def native_post(sub_path: str, extra: Optional[dict[str, str]] = None) -> dict[str, Any]:
-        payload = {
-            "userId": user_id,
-            "token": token,
-            "cGameId": c_game_id,
-            "cCurrentGameId": sub_game_id,
-            "gameId": sub_game_id,
-            "cLoginType": "1",
-            "cSystem": "android",
-            "cClientVersionCode": K_CHRONICLE_VERSION_CODE,
-            "cClientVersionName": K_CHRONICLE_VERSION_NAME,
-            "cRand": str(int(time.time() * 1000)),
-            "uin": uin,
-            **(extra or {}),
-        }
-        res = await direct_fetch(
-            client,
-            cookie_jar,
-            f"https://api.dnfhelper.qq.com{sub_path}",
-            method="POST",
-            headers={
-                "Clsq-Verify": verify_header,
-                "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-                "User-Agent": f"GameHelper/{K_CHRONICLE_VERSION_NAME} Android",
-            },
-            body=urlencode({k: v for k, v in payload.items() if v}),
-        )
-        decoded = parse_loose_json(res.text_utf8())
-        return decoded if isinstance(decoded, dict) else {"returnCode": -1, "returnMsg": res.text_utf8()[:200]}
+        return await helper_api.native_post(sub_path, extra, skip_empty=True)
 
     if not role_id or not area_id:
         try:
@@ -2722,9 +2921,19 @@ async def run_helper_act_automation(
         except Exception:
             pass
 
-    async def act_post(action: str, extra: Optional[dict[str, str]] = None) -> dict[str, Any]:
+    async def act_post(action_key: str, extra: Optional[dict[str, str]] = None) -> dict[str, Any]:
+        action = str(actions_map.get(action_key) or "").strip() or action_key
         sep = "&" if "?" in base_url else "?"
         url = f"{base_url}{sep}r={route_prefix}/{action}"
+        tpl_vars = {
+            "uin": uin,
+            "userId": user_id,
+            "area": area_id,
+            "areaId": area_id,
+            "roleId": role_id,
+            "activityId": act_param_id,
+            "timestamp": str(int(time.time() * 1000)),
+        }
         payload: dict[str, str] = {
             "gameId": sub_game_id,
             "cCurrentGameId": sub_game_id,
@@ -2740,6 +2949,9 @@ async def run_helper_act_automation(
             payload["serverId"] = area_id
         if role_id:
             payload["originalRoleId"] = role_id
+        if extra_params_cfg:
+            for k, v in extra_params_cfg.items():
+                payload[str(k)] = interpolate_template(str(v), tpl_vars)
         if extra:
             payload.update(extra)
         res = await direct_fetch(
@@ -2830,8 +3042,8 @@ async def run_helper_act_automation(
             }
 
         info: dict[str, Any] = dict(info_resp["data"])
-        stone = _as_int(info.get("stone")) or 0
-        remain_times = _as_int(info.get("remainTimes")) or 0
+        stone = _read_first_int(info, currency_field, _DEFAULT_CURRENCY_KEYS) or 0
+        remain_times = _read_first_int(info, remain_times_field, _DEFAULT_REMAIN_TIMES_KEYS) or 0
         used_times = _as_int(info.get("usedTimes")) or 0
         if on_sub_log:
             on_sub_log("info", f"初始状态：{currency_name}={stone}，剩余抽奖次数={remain_times}，累计消耗={used_times}")
@@ -2843,10 +3055,12 @@ async def run_helper_act_automation(
                 return False
             if is_ok_resp(nxt) and isinstance(nxt.get("data"), dict):
                 info = dict(nxt["data"])
-                if _as_int(info.get("stone")) is not None:
-                    stone = _as_int(info.get("stone")) or 0
-                if _as_int(info.get("remainTimes")) is not None:
-                    remain_times = _as_int(info.get("remainTimes")) or 0
+                nxt_stone = _read_first_int(info, currency_field, _DEFAULT_CURRENCY_KEYS)
+                if nxt_stone is not None:
+                    stone = nxt_stone
+                nxt_remain = _read_first_int(info, remain_times_field, _DEFAULT_REMAIN_TIMES_KEYS)
+                if nxt_remain is not None:
+                    remain_times = nxt_remain
                 if _as_int(info.get("usedTimes")) is not None:
                     used_times = _as_int(info.get("usedTimes")) or 0
             return True
@@ -2861,7 +3075,7 @@ async def run_helper_act_automation(
                 t_id = str(task.get("id") or "").strip()
                 t_type = str(task.get("type") or "").strip()
                 t_title = str(task.get("title") or t_id).strip()
-                if t_type == "share" or (share_fallback_id and t_id == share_fallback_id):
+                if t_type.lower() in direct_task_types or (share_fallback_id and t_id == share_fallback_id):
                     target_id = t_id or share_fallback_id
                     res = await act_post("taskComplete", {"taskId": target_id} if target_id else {})
                     if is_auth_expired_resp(res):
@@ -2932,10 +3146,12 @@ async def run_helper_act_automation(
                     break
                 draws_done += 1
                 data = draw_res.get("data") if isinstance(draw_res.get("data"), dict) else {}
-                nxt_stone = _as_int(data.get("stone"))
+                nxt_stone = _read_first_int(data, currency_field, _DEFAULT_CURRENCY_KEYS)
                 gained = _as_int(data.get("addStone"))
                 if gained is None:
                     gained = _as_int(data.get("gainStone"))
+                if gained is None:
+                    gained = _as_int(data.get("addPoint"))
                 if gained is None:
                     gained = (nxt_stone - before_stone) if nxt_stone is not None else 0
                 if nxt_stone is not None:
@@ -2944,7 +3160,7 @@ async def run_helper_act_automation(
                     stone += gained
                 if gained > 0:
                     total_stone_gained += gained
-                nxt_remain = _as_int(data.get("remainTimes"))
+                nxt_remain = _read_first_int(data, remain_times_field, _DEFAULT_REMAIN_TIMES_KEYS)
                 remain_times = nxt_remain if nxt_remain is not None else (remain_times - 1)
                 if on_sub_log:
                     g_txt = f"+{gained} {currency_name}，" if gained > 0 else ""
@@ -3110,6 +3326,129 @@ async def run_helper_act_automation(
         }
 
 
+@dataclass
+class StepExecutionContext:
+    account: dict[str, Any]
+    activity: dict[str, Any]
+    step: dict[str, Any]
+    client: Any
+    cookie_jar: CookieJar
+    t0: float
+    timestamp: str
+    on_sub_log: Optional[Callable[[str, str], None]] = None
+
+    @property
+    def step_id(self) -> str:
+        return str(self.step.get("id") or "")
+
+    @property
+    def step_name(self) -> str:
+        return str(self.step.get("name") or "")
+
+    @property
+    def activity_id(self) -> str:
+        return str(self.activity.get("id") or "")
+
+    @property
+    def activity_name(self) -> str:
+        return str(self.activity.get("name") or "")
+
+    def result(
+        self,
+        *,
+        outcome: str,
+        message: str,
+        ret_code: Optional[str] = None,
+        rewards: Optional[list[str]] = None,
+        raw_preview: str = "",
+    ) -> dict[str, Any]:
+        return _make_step_result(
+            step_id=self.step_id,
+            step_name=self.step_name,
+            activity_id=self.activity_id,
+            activity_name=self.activity_name,
+            outcome=outcome,
+            ret_code=ret_code,
+            message=message,
+            rewards=rewards,
+            raw_preview=raw_preview,
+            t0=self.t0,
+            timestamp=self.timestamp,
+        )
+
+
+StepHandler = Callable[[StepExecutionContext], Awaitable[dict[str, Any]]]
+
+
+async def _handle_direct_request_step(ctx: StepExecutionContext) -> dict[str, Any]:
+    built = build_step_request(ctx.account, ctx.activity, ctx.step, ctx.cookie_jar)
+    resp = await direct_fetch(
+        ctx.client,
+        ctx.cookie_jar,
+        built["url"],
+        method=built["method"],
+        headers=built["headers"],
+        body=built["body"],
+    )
+    parsed = parse_tencent_api_response(resp.text_utf8(), resp.status_code)
+    return ctx.result(
+        outcome=parsed.outcome,
+        ret_code=parsed.ret_code,
+        message=parsed.message,
+        rewards=parsed.rewards,
+        raw_preview=parsed.raw_preview,
+    )
+
+
+async def _handle_ide_bind_step(ctx: StepExecutionContext) -> dict[str, Any]:
+    return await _execute_ide_auto_bind(
+        account=ctx.account,
+        activity=ctx.activity,
+        step=ctx.step,
+        client=ctx.client,
+        cookie_jar=ctx.cookie_jar,
+    )
+
+
+async def _handle_helper_act_step(ctx: StepExecutionContext) -> dict[str, Any]:
+    return await run_helper_act_automation(
+        account=ctx.account,
+        activity_id=ctx.activity_id,
+        activity_name=ctx.activity_name,
+        step_id=ctx.step_id,
+        step_name=ctx.step_name,
+        config=ctx.step.get("helperAct") if isinstance(ctx.step.get("helperAct"), dict) else {},
+        client=ctx.client,
+        cookie_jar=ctx.cookie_jar,
+        on_sub_log=ctx.on_sub_log,
+    )
+
+
+async def _handle_chronicle_step(ctx: StepExecutionContext) -> dict[str, Any]:
+    return await run_chronicle_automation(
+        account=ctx.account,
+        activity_id=ctx.activity_id,
+        activity_name=ctx.activity_name,
+        step_id=ctx.step_id,
+        step_name=ctx.step_name,
+        config=ctx.step.get("chronicle") if isinstance(ctx.step.get("chronicle"), dict) else {},
+        client=ctx.client,
+        cookie_jar=ctx.cookie_jar,
+        on_sub_log=ctx.on_sub_log,
+    )
+
+
+STEP_HANDLERS: dict[str, StepHandler] = {
+    "ams": _handle_direct_request_step,
+    "ide": _handle_direct_request_step,
+    "ceiba": _handle_direct_request_step,
+    "http": _handle_direct_request_step,
+    "ide_bind": _handle_ide_bind_step,
+    "helper_act": _handle_helper_act_step,
+    "chronicle": _handle_chronicle_step,
+}
+
+
 async def execute_activity_step(
     *,
     account: dict[str, Any],
@@ -3118,86 +3457,37 @@ async def execute_activity_step(
     client: httpx.AsyncClient,
     cookie_jar: CookieJar,
     on_sub_log: Optional[Callable[[str, str], None]] = None,
+    step_handlers: Optional[dict[str, StepHandler]] = None,
 ) -> dict[str, Any]:
     t0 = time.monotonic()
     timestamp = now_shanghai_iso()
-    kind = str(step.get("kind") or "").lower()
-    step_id = str(step.get("id") or "")
-    step_name = str(step.get("name") or "")
-    act_id = str(activity.get("id") or "")
-    act_name = str(activity.get("name") or "")
+    raw_kind = str(step.get("kind") or "").lower()
+    kind = normalize_step_kind(raw_kind) or raw_kind
+    ctx = StepExecutionContext(
+        account=account,
+        activity=activity,
+        step=step,
+        client=client,
+        cookie_jar=cookie_jar,
+        t0=t0,
+        timestamp=timestamp,
+        on_sub_log=on_sub_log,
+    )
 
     try:
-        if kind == "ide_bind":
-            return await _execute_ide_auto_bind(
-                account=account,
-                activity=activity,
-                step=step,
-                client=client,
-                cookie_jar=cookie_jar,
+        handler = (step_handlers or {}).get(kind) or STEP_HANDLERS.get(kind)
+        if handler is None:
+            return ctx.result(
+                outcome="error",
+                message=f"未注册的步骤处理器：{raw_kind or kind}",
             )
-        if kind == "helper_act":
-            return await run_helper_act_automation(
-                account=account,
-                activity_id=act_id,
-                activity_name=act_name,
-                step_id=step_id,
-                step_name=step_name,
-                config=step.get("helperAct") if isinstance(step.get("helperAct"), dict) else {},
-                client=client,
-                cookie_jar=cookie_jar,
-                on_sub_log=on_sub_log,
-            )
-        if kind == "chronicle":
-            return await run_chronicle_automation(
-                account=account,
-                activity_id=act_id,
-                activity_name=act_name,
-                step_id=step_id,
-                step_name=step_name,
-                config=step.get("chronicle") if isinstance(step.get("chronicle"), dict) else {},
-                client=client,
-                cookie_jar=cookie_jar,
-                on_sub_log=on_sub_log,
-            )
-
-        built = build_step_request(account, activity, step, cookie_jar)
-        resp = await direct_fetch(
-            client,
-            cookie_jar,
-            built["url"],
-            method=built["method"],
-            headers=built["headers"],
-            body=built["body"],
-        )
-        parsed = parse_tencent_api_response(resp.text_utf8(), resp.status_code)
-        return {
-            "stepId": step_id,
-            "stepName": step_name,
-            "activityId": act_id,
-            "activityName": act_name,
-            "outcome": parsed.outcome,
-            "retCode": parsed.ret_code,
-            "message": parsed.message,
-            "rewards": parsed.rewards,
-            "rawPreview": parsed.raw_preview,
-            "durationMs": int((time.monotonic() - t0) * 1000),
-            "timestamp": timestamp,
-        }
+        return await handler(ctx)
     except Exception as exc:
-        return {
-            "stepId": step_id,
-            "stepName": step_name,
-            "activityId": act_id,
-            "activityName": act_name,
-            "outcome": "error",
-            "retCode": None,
-            "message": f"请求异常：{exc}",
-            "rewards": [],
-            "rawPreview": str(exc),
-            "durationMs": int((time.monotonic() - t0) * 1000),
-            "timestamp": timestamp,
-        }
+        return ctx.result(
+            outcome="error",
+            message=f"请求异常：{exc}",
+            raw_preview=str(exc),
+        )
 
 
 def _level_from_outcome(outcome: str) -> str:
@@ -3264,7 +3554,7 @@ async def refresh_helper_token_silently(
             new_token = str(data.get("token") or "").strip()
             if not new_user_id or not new_token:
                 return False, account, "静默续期未返回有效 token"
-            raw_uin = re.sub(r"\D", "", str(data.get("uin") or ""))
+            raw_uin = _NON_DIGIT_RE.sub("", str(data.get("uin") or ""))
             expected_uin = normalize_uin(str(helper.get("uin") or account.get("uin") or ""))
             refreshed_uin = normalize_uin(raw_uin)
             existing_user_id = str(helper.get("userId") or "").strip()
@@ -3300,6 +3590,7 @@ async def probe_account_auth(
     account: dict[str, Any],
     cookies: list[dict[str, Any]],
     *,
+    client: Optional[httpx.AsyncClient] = None,
     on_account_updated: Optional[Callable[[dict[str, Any]], None]] = None,
 ) -> dict[str, Any]:
     """Actively probe both core auth channels online:
@@ -3322,7 +3613,7 @@ async def probe_account_auth(
     helper_state = "none"
     helper_msg = "DNF 助手未登录"
 
-    async def _probe_web(client: httpx.AsyncClient) -> tuple[str, str]:
+    async def _probe_web(active_client: Any) -> tuple[str, str]:
         if openid and access_token:
             params = {
                 "callback": f"miloJsonpCb_{random.randint(10000, 99999)}",
@@ -3343,7 +3634,7 @@ async def probe_account_auth(
         try:
             url = f"https://ams.game.qq.com/ams/userLoginSvr?{urlencode(params)}"
             res = await direct_fetch(
-                client,
+                active_client,
                 cookie_jar,
                 url,
                 method="GET",
@@ -3359,7 +3650,7 @@ async def probe_account_auth(
             return "unknown", "网络异常，暂无法在线校验官网登录态"
 
     async def _probe_helper(
-        client: httpx.AsyncClient,
+        active_client: Any,
         cur_account: dict[str, Any],
         *,
         allow_silent_refresh: bool = True,
@@ -3370,65 +3661,30 @@ async def probe_account_auth(
         if not user_id or not token:
             return "none", "DNF 助手未登录"
         try:
-            uin = _normalize_helper_uin(cur_helper.get("uin") or cur_account.get("uin"))
-            sub_game_id = str(cur_helper.get("cGameId") or "").strip() or K_CHRONICLE_SUB_GAME_ID
-            s_role_id = str(cur_account.get("roleId") or "").strip()
-            unique_role_id = str(cur_helper.get("uniqueRoleId") or "").strip() or s_role_id
-            helper_openid = str(cur_helper.get("openid") or openid or "").strip()
-            helper_access_token = str(cur_helper.get("accessToken") or access_token or "").strip()
-            payload: dict[str, str] = {
-                "userId": user_id,
-                "gameId": K_CHRONICLE_GAME_ID,
-                "sPartition": str(cur_account.get("areaId") or "").strip(),
-                "sRoleId": s_role_id,
-                "game_code": "dnf",
-                "token": token,
-                "uin": uin,
-                "uniqueRoleId": unique_role_id,
-                "openid": "",
-                "cGameId": sub_game_id,
-                "cCurrentGameId": sub_game_id,
-                "cSystem": "android",
-                "cClientVersionCode": K_CHRONICLE_VERSION_CODE,
-                "cClientVersionName": K_CHRONICLE_VERSION_NAME,
-                "cRand": str(int(time.time() * 1000)),
-                "tghappid": K_CHRONICLE_TGH_APP_ID,
-            }
-            if helper_openid:
-                payload["appOpenid"] = helper_openid
-            if helper_access_token:
-                payload["accessToken"] = helper_access_token
-            sig = sign_chronicle_request("POST", "/yoyo/dnf/getusertasklist", payload)
-            body = urlencode({**payload, "sig": sig})
-            res = await direct_fetch(
-                client,
-                cookie_jar,
-                "https://dzhu.qq.com/yoyo/dnf/getusertasklist",
-                method="POST",
-                headers={
-                    "Origin": "https://dzhu.qq.com",
-                    "Referer": "https://dzhu.qq.com/",
-                    "User-Agent": K_CHRONICLE_WEBVIEW_UA,
-                    "Clsq-Verify": build_clsq_verify_header(token, uin, user_id),
-                    "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-                },
-                body=body,
+            helper_api = _HelperApiClient(
+                client=active_client,
+                cookie_jar=cookie_jar,
+                account=cur_account,
+                helper=cur_helper,
             )
-            decoded = parse_loose_json(res.text_utf8())
+            decoded = await helper_api.yoyo_post(
+                "/dnf/getusertasklist",
+                referer="https://dzhu.qq.com/",
+            )
             if not isinstance(decoded, dict):
                 return "unknown", "DNF 助手响应异常，暂无法确认"
             code = _as_int(decoded.get("returnCode") if decoded.get("returnCode") is not None else decoded.get("result"))
             msg = str(decoded.get("returnMsg") or decoded.get("msg") or "")
-            if code == 0:
+            if code == 0 and ("returnCode" in decoded or "result" in decoded):
                 return "valid", "DNF 助手登录态有效"
-            if code in (-30003, -30001, 10001, 401) or re.search(r"过期|失效|登录|token", msg, re.IGNORECASE):
+            if code in (-30003, -30001, 10001, 401) or _HELPER_EXPIRED_MSG_RE.search(msg):
                 if allow_silent_refresh:
-                    ok, refreshed_account, _ = await refresh_helper_token_silently(client, cur_account)
+                    ok, refreshed_account, _ = await refresh_helper_token_silently(active_client, cur_account)
                     if ok:
                         if on_account_updated is not None:
                             on_account_updated(refreshed_account)
                         re_state, re_msg = await _probe_helper(
-                            client,
+                            active_client,
                             refreshed_account,
                             allow_silent_refresh=False,
                         )
@@ -3443,10 +3699,10 @@ async def probe_account_auth(
                 return "unknown", "连接 dzhu.qq.com 超时，暂无法验证助手状态"
             return "unknown", "网络异常，暂无法在线校验 DNF 助手登录态"
 
-    async with httpx.AsyncClient(timeout=10.0) as client:
+    async with _managed_http_client(client, timeout=10.0) as active_client:
         (web_state, web_msg), (helper_state, helper_msg) = await asyncio.gather(
-            _probe_web(client),
-            _probe_helper(client, account),
+            _probe_web(active_client),
+            _probe_helper(active_client, account),
         )
 
     return {
@@ -3468,6 +3724,8 @@ async def run_activities_batch(
     cookies: list[dict[str, Any]],
     activities: list[dict[str, Any]],
     settings: dict[str, Any],
+    client: Optional[httpx.AsyncClient] = None,
+    step_handlers: Optional[dict[str, StepHandler]] = None,
     on_progress: Optional[Callable[[int, int, str, str], None]] = None,
     on_log: Optional[Callable[[dict[str, str]], None]] = None,
     on_step_result: Optional[Callable[[dict[str, Any]], None]] = None,
@@ -3529,9 +3787,8 @@ async def run_activities_batch(
         f"开始执行任务批次：共 {len(enabled_activities)} 个已启用活动（账号：{account.get('uin') or '未知'}）",
     )
 
-    async with httpx.AsyncClient(timeout=20.0) as client:
+    async with _managed_http_client(client, timeout=20.0) as active_client:
         for act_idx, act in enumerate(enabled_activities):
-            act_id = str(act.get("id") or "")
             act_name = str(act.get("name") or "")
             enabled_steps = [
                 s for s in (act.get("steps") or []) if isinstance(s, dict) and s.get("enabled", True) is not False
@@ -3543,13 +3800,22 @@ async def run_activities_batch(
 
             for idx, step in enumerate(enabled_steps):
                 step_name = str(step.get("name") or "")
-                step_kind = str(step.get("kind") or "").lower()
+                raw_kind = str(step.get("kind") or "").lower()
+                step_kind = normalize_step_kind(raw_kind) or raw_kind
                 if on_progress is not None:
                     on_progress(completed_steps, total_steps_planned, act_name, step_name)
 
                 max_retries = _as_int(step.get("maxRetries"))
                 if max_retries is None:
                     max_retries = default_retries
+
+                def emit_sub_log(
+                    lvl: str,
+                    msg: str,
+                    _act: str = act_name,
+                    _step: str = step_name,
+                ) -> None:
+                    emit(lvl, msg, activity_name=_act, step_name=_step)
 
                 final_res: Optional[dict[str, Any]] = None
                 for attempt in range(max_retries + 1):
@@ -3567,12 +3833,13 @@ async def run_activities_batch(
                         account=working_account,
                         activity=act,
                         step=step,
-                        client=client,
+                        client=active_client,
                         cookie_jar=cookie_jar,
-                        on_sub_log=lambda lvl, msg: emit(lvl, msg, activity_name=act_name, step_name=step_name),
+                        on_sub_log=emit_sub_log,
+                        step_handlers=step_handlers,
                     )
                     if (
-                        step_kind in ("chronicle", "helper_act")
+                        uses_helper_auth(step_kind)
                         and res["outcome"] == "auth_expired"
                         and not helper_refreshed
                     ):
@@ -3584,7 +3851,7 @@ async def run_activities_batch(
                             step_name=step_name,
                         )
                         ok, refreshed_acc, refresh_msg = await refresh_helper_token_silently(
-                            client,
+                            active_client,
                             working_account,
                         )
                         if ok:
@@ -3593,7 +3860,7 @@ async def run_activities_batch(
                                 on_account_updated(working_account)
                             emit(
                                 "success",
-                                "DNF 助手无感续期成功，正在自动重试当前编年步骤...",
+                                "DNF 助手无感续期成功，正在自动重试当前助手步骤...",
                                 activity_name=act_name,
                                 step_name=step_name,
                             )
@@ -3601,9 +3868,10 @@ async def run_activities_batch(
                                 account=working_account,
                                 activity=act,
                                 step=step,
-                                client=client,
+                                client=active_client,
                                 cookie_jar=cookie_jar,
-                                on_sub_log=lambda lvl, msg: emit(lvl, msg, activity_name=act_name, step_name=step_name),
+                                on_sub_log=emit_sub_log,
+                                step_handlers=step_handlers,
                             )
                         else:
                             emit(
@@ -3631,12 +3899,8 @@ async def run_activities_batch(
                         activity_name=act_name,
                         step_name=step_name,
                     )
-                    step_kind = str(step.get("kind") or "").lower()
-                    is_legacy_daoju = act_id == "live-dnf-daoju-judou" or (
-                        step_kind == "ams"
-                        and str((step.get("ams") or {}).get("sServiceType") or "").lower() == "djc"
-                    )
-                    if step_kind in ("chronicle", "helper_act"):
+                    is_legacy_daoju = is_legacy_daoju_step(act, step)
+                    if uses_helper_auth(step_kind):
                         helper_ran = True
                     elif not is_legacy_daoju:
                         web_ran = True
@@ -3644,7 +3908,7 @@ async def run_activities_batch(
                     if final_res["outcome"] == "auth_expired":
                         if not is_legacy_daoju:
                             auth_expired = True
-                            if step_kind in ("chronicle", "helper_act"):
+                            if uses_helper_auth(step_kind):
                                 helper_auth_expired = True
                             else:
                                 web_auth_expired = True

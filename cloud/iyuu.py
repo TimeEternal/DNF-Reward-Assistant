@@ -3,11 +3,30 @@
 from __future__ import annotations
 
 import re
-from typing import Any
+from contextlib import asynccontextmanager
+from typing import Any, AsyncIterator, Optional
 
-import httpx
+try:
+    import httpx
+except ImportError:  # pragma: no cover - allows stdlib-only unit test runs
+    httpx = None  # type: ignore[assignment]
 
 _TOKEN_SPLIT_RE = re.compile(r"[\s,;，；]+")
+
+
+@asynccontextmanager
+async def _borrow_iyuu_client(
+    client: Optional[httpx.AsyncClient],
+    *,
+    timeout: float = 15.0,
+) -> AsyncIterator[httpx.AsyncClient]:
+    if client is not None:
+        yield client
+        return
+    if httpx is None:
+        raise RuntimeError("缺少 httpx 依赖，无法发送 IYUU 推送请求")
+    async with httpx.AsyncClient(timeout=timeout) as owned:
+        yield owned
 
 
 def parse_iyuu_tokens(raw: str) -> list[str]:
@@ -36,7 +55,13 @@ def group_reports_by_iyuu_token(
     return grouped
 
 
-async def send_iyuu_message(token: str, title: str, desp: str) -> dict[str, Any]:
+async def send_iyuu_message(
+    token: str,
+    title: str,
+    desp: str,
+    *,
+    client: Optional[httpx.AsyncClient] = None,
+) -> dict[str, Any]:
     """Send notification to WeChat via IYUU (https://iyuu.cn/<TOKEN>.send)."""
     clean_token = token.strip()
     if not clean_token:
@@ -44,10 +69,11 @@ async def send_iyuu_message(token: str, title: str, desp: str) -> dict[str, Any]
 
     url = f"https://iyuu.cn/{clean_token}.send"
     try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            resp = await client.post(
+        async with _borrow_iyuu_client(client, timeout=15.0) as active_client:
+            resp = await active_client.post(
                 url,
                 data={"text": title[:100], "desp": desp},
+                timeout=15.0,
             )
         text = resp.text.strip()
         parsed: Any = None

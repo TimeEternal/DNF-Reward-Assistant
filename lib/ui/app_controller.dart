@@ -130,6 +130,19 @@ class AppController extends ChangeNotifier {
   bool _initialized = false;
   bool get initialized => _initialized;
 
+  final ValueNotifier<({bool initialized, ThemeMode themeMode})> appViewState =
+      ValueNotifier((initialized: false, themeMode: ThemeMode.light));
+  final ValueNotifier<String> activeAccountIdListenable =
+      ValueNotifier<String>('default');
+  final ValueNotifier<int> logsListenable = ValueNotifier<int>(0);
+
+  void _syncAppViewState() {
+    final next = (initialized: _initialized, themeMode: themeMode);
+    if (appViewState.value != next) {
+      appViewState.value = next;
+    }
+  }
+
   String dataPath = '';
   List<ActivityConfig> activities = const [];
   AppSettings get settings => configStore.getSettings(activeAccountId);
@@ -211,10 +224,12 @@ class AppController extends ChangeNotifier {
     if (_disposed) return;
     _active = await _sessionFor(configStore.activeAccountId);
     if (_disposed) return;
+    activeAccountIdListenable.value = _active.id;
 
     activities = configStore.getActivities();
 
     _initialized = true;
+    _syncAppViewState();
     _armExpiryTimer();
     _updateDailyClaimSchedule();
     notifyListeners();
@@ -290,7 +305,12 @@ class AppController extends ChangeNotifier {
   void _activate(_AccountSession session) {
     if (!identical(session, _active)) capturedRequests.clear();
     _active = session;
+    if (activeAccountIdListenable.value != session.id) {
+      activeAccountIdListenable.value = session.id;
+    }
     _resetRoles();
+    _syncAppViewState();
+    logsListenable.value++;
   }
 
   void _resetRoles() {
@@ -715,6 +735,7 @@ class AppController extends ChangeNotifier {
       _checkedAccounts.clear();
       _updateDailyClaimSchedule();
     }
+    _syncAppViewState();
     notifyListeners();
   }
 
@@ -1018,22 +1039,7 @@ class AppController extends ChangeNotifier {
   Future<({bool ok, String message})> importActivitiesJson(String raw) async {
     try {
       final decoded = jsonDecode(raw);
-      final list = decoded is List
-          ? decoded
-          : (decoded is Map<String, dynamic> && decoded['activities'] is List
-                ? decoded['activities'] as List
-                : null);
-      if (list == null) {
-        return (ok: false, message: 'JSON 格式无效：需要活动数组或包含 activities 字段的对象');
-      }
-      final parsed = list
-          .whereType<Map<String, dynamic>>()
-          .map(ActivityConfig.fromJson)
-          .where((a) => a.id.isNotEmpty && a.name.isNotEmpty)
-          .toList();
-      if (parsed.isEmpty) {
-        return (ok: false, message: '未解析到有效活动配置');
-      }
+      final parsed = parseAndValidateActivitiesPayload(decoded);
       final imported = await configStore.importActivitiesWithSummary(parsed);
       activities = imported.activities;
       _armExpiryTimer();
@@ -1048,6 +1054,8 @@ class AppController extends ChangeNotifier {
           ? '（已自动跳过 ${imported.expiredCount} 个过期活动）'
           : '';
       return (ok: true, message: '成功导入 ${imported.importedCount} 个活动$suffix');
+    } on FormatException catch (e) {
+      return (ok: false, message: e.message);
     } catch (e) {
       return (ok: false, message: '导入解析失败：$e');
     }
@@ -1221,6 +1229,7 @@ class AppController extends ChangeNotifier {
         .fold(0, (acc, a) => acc + a.enabledStepCount);
     session.currentActivityName = '';
     session.logs.clear();
+    if (identical(_active, session)) logsListenable.value++;
     _cancelToken = CancelToken();
     notifyListeners();
 
@@ -1258,12 +1267,16 @@ class AppController extends ChangeNotifier {
           if (identical(_active, session)) notifyListeners();
         },
         onLog: (event) {
+          final wasEmpty = session.logs.isEmpty;
           session.logs.add(event);
           if (session.logs.length > 600) {
             session.logs.removeRange(0, session.logs.length - 600);
           }
           session.logger.appendRunEvent(event);
-          if (identical(_active, session)) notifyListeners();
+          if (identical(_active, session)) {
+            logsListenable.value++;
+            if (wasEmpty) notifyListeners();
+          }
         },
       );
       await configStore.appendHistory(summary, accountId: session.id);
@@ -1286,6 +1299,7 @@ class AppController extends ChangeNotifier {
 
   void clearLogs() {
     logs.clear();
+    logsListenable.value++;
     notifyListeners();
   }
 
@@ -1487,6 +1501,9 @@ class AppController extends ChangeNotifier {
     _login?.client.close();
     _login = null;
     cloudSyncService.close();
+    appViewState.dispose();
+    activeAccountIdListenable.dispose();
+    logsListenable.dispose();
     super.dispose();
   }
 }

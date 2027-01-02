@@ -56,10 +56,15 @@ resolveActivityDisplay(ActivityConfig activity, DateTime now) {
   );
 }
 
+final RegExp _titleBadgeSplitRe =
+    RegExp(r'^(.*?)\s*[（(]([^（）()]+)[）)]\s*$');
+final RegExp _badgeDigitsDotRe = RegExp(r'\d+\.\d+');
+final RegExp _badgeStopSuffixRe = RegExp(r'(\d+\.\d+)\s*止');
+
 ({String title, String? badge, bool isExpiring}) _splitActivityTitle(
   String raw,
 ) {
-  final m = RegExp(r'^(.*?)\s*[（(]([^（）()]+)[）)]\s*$').firstMatch(raw.trim());
+  final m = _titleBadgeSplitRe.firstMatch(raw.trim());
   if (m == null) {
     return (title: raw.trim(), badge: null, isExpiring: false);
   }
@@ -69,9 +74,9 @@ resolveActivityDisplay(ActivityConfig activity, DateTime now) {
     return (title: raw.trim(), badge: null, isExpiring: false);
   }
   final expiring =
-      rawBadge.contains('止') || RegExp(r'\d+\.\d+').hasMatch(rawBadge);
+      rawBadge.contains('止') || _badgeDigitsDotRe.hasMatch(rawBadge);
   final displayBadge = rawBadge.replaceFirstMapped(
-    RegExp(r'(\d+\.\d+)\s*止'),
+    _badgeStopSuffixRe,
     (g) => '${g.group(1)} 止',
   );
   return (title: cleanTitle, badge: displayBadge, isExpiring: expiring);

@@ -54,9 +54,9 @@ class ActivityDetailSheet extends StatelessWidget {
             controller.currentAccount.exchangePriorities[activity.id],
           )
         : const <ExchangePriorityItem>[];
-    final stepResults = (controller.latestSummary?.results ?? const [])
-        .where((r) => r.activityId == activity.id)
-        .toList();
+    final stepResults =
+        controller.latestSummary?.resultsForActivity(activity.id) ??
+            const <StepExecutionResult>[];
 
     return Container(
       decoration: BoxDecoration(
@@ -241,12 +241,27 @@ class ActivityDetailSheet extends StatelessWidget {
                   const SizedBox(height: 8),
                   if (stepResults.isNotEmpty)
                     ...stepResults.map((r) {
-                      final color = switch (r.outcome) {
-                        StepOutcome.success => c.success,
-                        StepOutcome.alreadyClaimed => c.textMuted,
-                        StepOutcome.authExpired ||
-                        StepOutcome.error => c.danger,
-                        _ => c.warn,
+                      final (color, icon, tag) = switch (r.outcome) {
+                        StepOutcome.success => (
+                            c.success,
+                            Icons.check_circle_rounded,
+                            '已获',
+                          ),
+                        StepOutcome.alreadyClaimed => (
+                            c.textMuted,
+                            Icons.task_alt_rounded,
+                            '已领',
+                          ),
+                        StepOutcome.authExpired || StepOutcome.error => (
+                            c.danger,
+                            Icons.error_rounded,
+                            '失败',
+                          ),
+                        _ => (
+                            c.warn,
+                            Icons.warning_amber_rounded,
+                            '未达',
+                          ),
                       };
                       return Container(
                         margin: const EdgeInsets.only(bottom: 8),
@@ -260,15 +275,8 @@ class ActivityDetailSheet extends StatelessWidget {
                           children: [
                             Row(
                               children: [
-                                Container(
-                                  width: 7,
-                                  height: 7,
-                                  decoration: BoxDecoration(
-                                    color: color,
-                                    shape: BoxShape.circle,
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
+                                Icon(icon, size: 15, color: color),
+                                const SizedBox(width: 6),
                                 Expanded(
                                   child: Text(
                                     r.stepName,
@@ -277,6 +285,15 @@ class ActivityDetailSheet extends StatelessWidget {
                                       fontWeight: FontWeight.w600,
                                       color: c.textPrimary,
                                     ),
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                Text(
+                                  tag,
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                    color: color,
                                   ),
                                 ),
                               ],

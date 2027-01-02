@@ -20,6 +20,10 @@ class ConfigStore {
   Future<void> _writes = Future.value();
 
   static final _accountId = RegExp(r'^[a-zA-Z0-9_-]+$');
+  static final Map<String, String?> _cachedBuiltinExpiryById =
+      Map<String, String?>.unmodifiable(
+        _builtinExpiryMap(createBuiltinActivities('2026-01-01T00:00:00.000Z')),
+      );
 
   String get activeAccountId => _data.activeAccountId;
   String? get legacyCookieAccountId => _data.legacyCookieAccountId;
@@ -424,13 +428,12 @@ class ConfigStore {
       expiredCount = 0;
       final currentNow = _now();
       final now = currentNow.toIso8601String();
-      final builtinExpiries = _builtinExpiryMap(createBuiltinActivities(now));
       final list = activities.where((a) => !a.isExpiredAt(currentNow)).toList();
       for (final item in incoming) {
         if (item.id.isEmpty || item.name.isEmpty) continue;
         final hydrated = _hydrateLegacyExpiry(
           item,
-          builtinExpiries,
+          _cachedBuiltinExpiryById,
           currentNow,
         );
         if (hydrated.isExpiredAt(currentNow)) {
@@ -471,11 +474,8 @@ class ConfigStore {
     if (rawValid.isEmpty) return Future.value(getActivities());
     return _changeActivities((activities) {
       final currentNow = _now();
-      final builtinExpiries = _builtinExpiryMap(
-        createBuiltinActivities(currentNow.toIso8601String()),
-      );
       final valid = rawValid
-          .map((a) => _hydrateLegacyExpiry(a, builtinExpiries, currentNow))
+          .map((a) => _hydrateLegacyExpiry(a, _cachedBuiltinExpiryById, currentNow))
           .where((a) => !a.isExpiredAt(currentNow))
           .toList();
       final enabled = {for (final a in activities) a.id: a.enabled};

@@ -9,6 +9,7 @@ class ParsedApiResponse {
     required this.message,
     required this.rewards,
     required this.rawPreview,
+    this.data,
   });
 
   final StepOutcome outcome;
@@ -16,6 +17,7 @@ class ParsedApiResponse {
   final String message;
   final List<String> rewards;
   final String rawPreview;
+  final Map<String, dynamic>? data;
 }
 
 const Set<String> _authExpiredCodes = {
@@ -30,78 +32,33 @@ const Set<String> _authExpiredCodes = {
 
 const Set<String> _rateLimitCodes = {'190001', '99999', '-9999', '429'};
 
-final List<RegExp> _authPatterns = [
-  RegExp(r'未登录'),
-  RegExp(r'登录态'),
-  RegExp(r'重新登录'),
-  RegExp(r'登录失效'),
-  RegExp(r'请先登录'),
-  RegExp(r'invalid.*skey', caseSensitive: false),
-  RegExp(r'need.*login', caseSensitive: false),
-];
+final RegExp _authPatternRe = RegExp(
+  r'未登录|登录态|重新登录|登录失效|请先登录|invalid.*skey|need.*login',
+  caseSensitive: false,
+);
 
-final List<RegExp> _alreadyClaimedPatterns = [
-  RegExp(r'已领取'),
-  RegExp(r'已经领取'),
-  RegExp(r'重复领取'),
-  RegExp(r'领取过'),
-  RegExp(r'已签到'),
-  RegExp(r'已经签到'),
-  RegExp(r'今日已'),
-  RegExp(r'已达上限'),
-  RegExp(r'达到上限'),
-  RegExp(r'不能重复'),
-  RegExp(r'已兑换'),
-  RegExp(r'已参与'),
-  RegExp(r'已用完'),
-  RegExp(r'次数已用完'),
-  RegExp(r'已耗尽'),
-];
+final RegExp _alreadyClaimedPatternRe = RegExp(
+  r'已领取|已经领取|重复领取|领取过|已签到|已经签到|今日已|已达上限|达到上限|不能重复|已兑换|已参与|已用完|次数已用完|已耗尽',
+);
 
-final List<RegExp> _notQualifiedPatterns = [
-  RegExp(r'未绑定'),
-  RegExp(r'尚未绑定'),
-  RegExp(r'先绑定'),
-  RegExp(r'绑定大区'),
-  RegExp(r'绑定角色'),
-  RegExp(r'资格不足'),
-  RegExp(r'无资格'),
-  RegExp(r'没有资格'),
-  RegExp(r'不满足'),
-  RegExp(r'未满足'),
-  RegExp(r'尚未.*登录游戏'),
-  RegExp(r'未登录游戏'),
-  RegExp(r'次数不足'),
-  RegExp(r'积分不足'),
-  RegExp(r'未达到'),
-  RegExp(r'活动已结束'),
-  RegExp(r'活动结束'),
-  RegExp(r'领取已结束'),
-  RegExp(r'已结束'),
-  RegExp(r'不在活动时间'),
-  RegExp(r'已过期'),
-  RegExp(r'尚未开始'),
-  RegExp(r'尚未加入'),
-  RegExp(r'未加入'),
-  RegExp(r'请先加入'),
-  RegExp(r'请先于'),
-  RegExp(r'请先领取'),
-  RegExp(r'请先完成'),
-  RegExp(r'尚未完成'),
-  RegExp(r'尚未达成'),
-  RegExp(r'未达成'),
-  RegExp(r'未完成'),
-];
+final RegExp _notQualifiedPatternRe = RegExp(
+  r'未绑定|尚未绑定|先绑定|绑定大区|绑定角色|资格不足|无资格|没有资格|不满足|未满足|尚未.*登录游戏|未登录游戏|次数不足|积分不足|未达到|活动已结束|活动结束|领取已结束|已结束|不在活动时间|已过期|尚未开始|尚未加入|未加入|请先加入|请先于|请先领取|请先完成|尚未完成|尚未达成|未达成|未完成',
+);
 
-final List<RegExp> _rateLimitPatterns = [
-  RegExp(r'系统繁忙'),
-  RegExp(r'请求频繁'),
-  RegExp(r'操作频繁'),
-  RegExp(r'操作太快'),
-  RegExp(r'稍后再试'),
-  RegExp(r'活动太火爆'),
-  RegExp(r'拥挤'),
-];
+final RegExp _rateLimitPatternRe = RegExp(
+  r'系统繁忙|请求频繁|操作频繁|操作太快|稍后再试|活动太火爆|拥挤',
+);
+
+final RegExp _whitespaceRe = RegExp(r'\s+');
+final RegExp _jsonpWrapperRe =
+    RegExp(r'[A-Za-z0-9_$]+\s*\(\s*(\{[\s\S]*\})\s*\)');
+final RegExp _giftCongratsRe =
+    RegExp(r'恭喜您获得了(?:礼包|奖励|道具)?[：:]\s*([^,，!！\r\n]+)');
+final RegExp _noGtkMsgRe = RegExp(r'no\s*g_tk', caseSensitive: false);
+final RegExp _noGtkRawRe =
+    RegExp(r'"msg"\s*:\s*"no\s*g_tk"', caseSensitive: false);
+final RegExp _roleCheckErrorRe = RegExp(r'角色校验错误');
+final RegExp _gameClientLoginTaskRe = RegExp(r'登录游戏');
 
 /// Try to parse plain JSON or JSONP (`callback({...});` / `var x = {...};`).
 Map<String, dynamic>? parseLooseJson(String rawText) {
@@ -114,8 +71,7 @@ Map<String, dynamic>? parseLooseJson(String rawText) {
   } catch (_) {}
 
   // Handle Tencent JSONP wrappers like: try{miloJsonpCb_12345({...});}catch(e){}
-  final jsonpMatch =
-      RegExp(r'[A-Za-z0-9_$]+\s*\(\s*(\{[\s\S]*\})\s*\)').firstMatch(trimmed);
+  final jsonpMatch = _jsonpWrapperRe.firstMatch(trimmed);
   if (jsonpMatch != null) {
     try {
       final parsed = jsonDecode(jsonpMatch.group(1)!);
@@ -197,11 +153,8 @@ List<String> _collectRewards(Map<String, dynamic> obj) {
   return rewards.toList();
 }
 
-bool _matchesAny(String text, List<RegExp> patterns) =>
-    patterns.any((re) => re.hasMatch(text));
-
 ParsedApiResponse parseTencentApiResponse(String rawText, int httpStatus) {
-  final normalized = rawText.replaceAll(RegExp(r'\s+'), ' ').trim();
+  final normalized = rawText.replaceAll(_whitespaceRe, ' ').trim();
   final rawPreview =
       normalized.length > 320 ? normalized.substring(0, 320) : normalized;
 
@@ -282,8 +235,7 @@ ParsedApiResponse parseTencentApiResponse(String rawText, int httpStatus) {
 
   final rewards = _collectRewards(effectiveData);
   if (rewards.isEmpty) {
-    final giftMatch =
-        RegExp(r'恭喜您获得了(?:礼包|奖励|道具)?[：:]\s*([^,，!！\r\n]+)').firstMatch(message);
+    final giftMatch = _giftCongratsRe.firstMatch(message);
     final found = giftMatch?.group(1)?.trim();
     if (found != null && found.isNotEmpty) {
       rewards.add(found);
@@ -292,61 +244,64 @@ ParsedApiResponse parseTencentApiResponse(String rawText, int httpStatus) {
 
   final rawTopMsg =
       _readString(effectiveData, const ['msg', 'sMsg', 'message']) ?? '';
-  if (RegExp(r'no\s*g_tk', caseSensitive: false).hasMatch(rawTopMsg) ||
-      RegExp(r'"msg"\s*:\s*"no\s*g_tk"', caseSensitive: false)
-          .hasMatch(rawText)) {
+  if (_noGtkMsgRe.hasMatch(rawTopMsg) || _noGtkRawRe.hasMatch(rawText)) {
     return ParsedApiResponse(
       outcome: StepOutcome.authExpired,
       retCode: effectiveCode ?? '-3',
       message: '老版道聚城需传统 QQ 登录态 (skey/g_tk)，请在账号页点击「同步道聚城域」',
       rewards: const [],
       rawPreview: rawPreview,
+      data: effectiveData,
     );
   }
 
-  final isRoleCheckError = RegExp(r'角色校验错误').hasMatch(message);
-  final isGameClientLoginTask = RegExp(r'登录游戏').hasMatch(message);
+  final isRoleCheckError = _roleCheckErrorRe.hasMatch(message);
+  final isGameClientLoginTask = _gameClientLoginTaskRe.hasMatch(message);
   if (!isRoleCheckError &&
       !isGameClientLoginTask &&
       ((effectiveCode != null && _authExpiredCodes.contains(effectiveCode)) ||
-          _matchesAny(message, _authPatterns))) {
+          _authPatternRe.hasMatch(message))) {
     return ParsedApiResponse(
       outcome: StepOutcome.authExpired,
       retCode: effectiveCode,
       message: message,
       rewards: const [],
       rawPreview: rawPreview,
+      data: effectiveData,
     );
   }
 
   if ((effectiveCode != null && _rateLimitCodes.contains(effectiveCode)) ||
-      _matchesAny(message, _rateLimitPatterns)) {
+      _rateLimitPatternRe.hasMatch(message)) {
     return ParsedApiResponse(
       outcome: StepOutcome.rateLimited,
       retCode: effectiveCode,
       message: message,
       rewards: const [],
       rawPreview: rawPreview,
+      data: effectiveData,
     );
   }
 
-  if (_matchesAny(message, _alreadyClaimedPatterns)) {
+  if (_alreadyClaimedPatternRe.hasMatch(message)) {
     return ParsedApiResponse(
       outcome: StepOutcome.alreadyClaimed,
       retCode: effectiveCode,
       message: message,
       rewards: const [],
       rawPreview: rawPreview,
+      data: effectiveData,
     );
   }
 
-  if (_matchesAny(message, _notQualifiedPatterns)) {
+  if (_notQualifiedPatternRe.hasMatch(message)) {
     return ParsedApiResponse(
       outcome: StepOutcome.notQualified,
       retCode: effectiveCode,
       message: message,
       rewards: const [],
       rawPreview: rawPreview,
+      data: effectiveData,
     );
   }
 
@@ -358,6 +313,7 @@ ParsedApiResponse parseTencentApiResponse(String rawText, int httpStatus) {
       message: '$message$suffix',
       rewards: rewards,
       rawPreview: rawPreview,
+      data: effectiveData,
     );
   }
 
@@ -367,5 +323,6 @@ ParsedApiResponse parseTencentApiResponse(String rawText, int httpStatus) {
     message: message,
     rewards: const [],
     rawPreview: rawPreview,
+    data: effectiveData,
   );
 }

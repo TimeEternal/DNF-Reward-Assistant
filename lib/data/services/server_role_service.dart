@@ -13,9 +13,17 @@ const String _dnfServerSelectGbkUrl =
     'https://gameact.qq.com/comm-htdocs/js/game_area/dnf_server_select.js';
 const String _tencentAciRoleUrl = 'https://comm.aci.game.qq.com/main';
 
+final RegExp _stdDataStartRe = RegExp(r'DNFServerSelect\.STD_DATA\s*=\s*\[');
+final RegExp _unquotedJsKeyRe =
+    RegExp(r'([{,]\s*)([a-zA-Z_][a-zA-Z0-9_]*)(\s*:)');
+final RegExp _trailingJsCommaRe = RegExp(r',\s*([}\]])');
+final RegExp _whitespaceRe = RegExp(r'\s+');
+final RegExp _aciAuthExpiredRe = RegExp(r'未登录|登录态|重新登录');
+final RegExp _roleIdDigitsRe = RegExp(r'^\d{4,}$');
+
 /// Safely parse Tencent's official `DNFServerSelect.STD_DATA` JS file without eval.
 List<DnfRegionGroup> parseDnfServerSelectJs(String jsText) {
-  final match = RegExp(r'DNFServerSelect\.STD_DATA\s*=\s*\[').firstMatch(jsText);
+  final match = _stdDataStartRe.firstMatch(jsText);
   if (match == null) return const [];
 
   final arrayStart = match.end - 1;
@@ -54,10 +62,10 @@ List<DnfRegionGroup> parseDnfServerSelectJs(String jsText) {
 
   final jsonCandidate = rawArray
       .replaceAllMapped(
-        RegExp(r'([{,]\s*)([a-zA-Z_][a-zA-Z0-9_]*)(\s*:)'),
+        _unquotedJsKeyRe,
         (m) => '${m[1]}"${m[2]}"${m[3]}',
       )
-      .replaceAllMapped(RegExp(r',\s*([}\]])'), (m) => '${m[1]}');
+      .replaceAllMapped(_trailingJsCommaRe, (m) => '${m[1]}');
 
   try {
     final decoded = jsonDecode(jsonCandidate);
@@ -156,10 +164,10 @@ Map<String, dynamic>? _parseJsObjectLiteral(String rawText) {
   final normalized = buf
       .toString()
       .replaceAllMapped(
-        RegExp(r'([{,]\s*)([a-zA-Z_][a-zA-Z0-9_]*)(\s*:)'),
+        _unquotedJsKeyRe,
         (m) => '${m[1]}"${m[2]}"${m[3]}',
       )
-      .replaceAllMapped(RegExp(r',\s*([}\]])'), (m) => '${m[1]}');
+      .replaceAllMapped(_trailingJsCommaRe, (m) => '${m[1]}');
 
   try {
     final parsed = jsonDecode(normalized);
@@ -191,7 +199,7 @@ String _safeDecodeRoleName(String raw) {
 
 /// Parse Tencent ACI role query response for DNF (`Pn.DNF` from official milo.min.js).
 DnfRolesQueryResult parseDnfRoleResult(String rawText, String areaId) {
-  final compact = rawText.replaceAll(RegExp(r'\s+'), ' ').trim();
+  final compact = rawText.replaceAll(_whitespaceRe, ' ').trim();
   final rawPreview = compact.length > 400 ? compact.substring(0, 400) : compact;
   final obj = _parseJsObjectLiteral(rawText);
   if (obj == null) {
@@ -207,7 +215,7 @@ DnfRolesQueryResult parseDnfRoleResult(String rawText, String areaId) {
   final retCode = int.tryParse((obj['retCode'] ?? '-1').toString()) ?? -1;
   final msg = (obj['msg'] ?? '').toString().trim();
 
-  if (retCode == -1019 || RegExp(r'未登录|登录态|重新登录').hasMatch(msg)) {
+  if (retCode == -1019 || _aciAuthExpiredRe.hasMatch(msg)) {
     return DnfRolesQueryResult(
       ok: false,
       areaId: areaId,
@@ -261,15 +269,15 @@ DnfRolesQueryResult parseDnfRoleResult(String rawText, String areaId) {
       roleMsg.split('|').where((s) => s.trim().isNotEmpty).toList();
   final roles = <DnfRoleInfo>[];
   final firstTokens = segments.isNotEmpty
-      ? segments.first.trim().split(RegExp(r'\s+'))
+      ? segments.first.trim().split(_whitespaceRe)
       : const <String>[];
   final startIndex =
-      firstTokens.length >= 2 && RegExp(r'^\d{4,}$').hasMatch(firstTokens.first)
+      firstTokens.length >= 2 && _roleIdDigitsRe.hasMatch(firstTokens.first)
           ? 0
           : 1;
 
   for (var idx = startIndex; idx < segments.length; idx++) {
-    final parts = segments[idx].trim().split(RegExp(r'\s+'));
+    final parts = segments[idx].trim().split(_whitespaceRe);
     if (parts.length >= 2) {
       roles.add(
         DnfRoleInfo(
@@ -383,10 +391,7 @@ class DnfGameDataService {
       if (secret != null) {
         queryParams['g_tk'] = computeGtk(secret).toString();
       }
-      cookieHeader = mergedCookies.entries
-          .where((e) => e.value.isNotEmpty)
-          .map((e) => '${e.key}=${e.value}')
-          .join('; ');
+      cookieHeader = CookieJarStore.formatCookieHeader(mergedCookies);
     }
 
     final uri = Uri.parse(_tencentAciRoleUrl).replace(queryParameters: queryParams);

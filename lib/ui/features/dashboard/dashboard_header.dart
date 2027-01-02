@@ -507,13 +507,13 @@ class ScenarioCardsRow extends StatelessWidget {
                   children: [
                     _ChannelStatusDot(
                       color: chanColor(webState),
+                      state: webState,
                       label: chanLabel('官网/心悦', webState),
-                      expired: webState == ChannelAuthState.expired,
                     ),
                     _ChannelStatusDot(
                       color: chanColor(helperState),
+                      state: helperState,
                       label: chanLabel('DNF助手', helperState),
-                      expired: helperState == ChannelAuthState.expired,
                     ),
                   ],
                 ),
@@ -560,26 +560,29 @@ class ScenarioCardsRow extends StatelessWidget {
 class _ChannelStatusDot extends StatelessWidget {
   const _ChannelStatusDot({
     required this.color,
+    required this.state,
     required this.label,
-    required this.expired,
   });
 
   final Color color;
+  final ChannelAuthState state;
   final String label;
-  final bool expired;
 
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
+    final expired = state == ChannelAuthState.expired;
+    final icon = switch (state) {
+      ChannelAuthState.valid => Icons.check_circle_rounded,
+      ChannelAuthState.expired => Icons.error_rounded,
+      ChannelAuthState.unknown => Icons.help_outline_rounded,
+      ChannelAuthState.none => Icons.remove_circle_outline_rounded,
+    };
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Container(
-          width: 7,
-          height: 7,
-          decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-        ),
-        const SizedBox(width: 5),
+        Icon(icon, size: 13.5, color: color),
+        const SizedBox(width: 4),
         Text(
           label,
           style: TextStyle(

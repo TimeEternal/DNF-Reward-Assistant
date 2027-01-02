@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../../domain/models/activity_models.dart';
@@ -226,9 +228,7 @@ class _DashboardPageState extends State<DashboardPage> {
 
     final summary = ctrl.latestSummary;
     if (summary != null) {
-      final results = summary.results
-          .where((r) => r.activityId == activity.id)
-          .toList();
+      final results = summary.resultsForActivity(activity.id);
       if (results.isNotEmpty) {
         final successCount = results
             .where((r) => r.outcome == StepOutcome.success)
@@ -576,54 +576,45 @@ class _DashboardPageState extends State<DashboardPage> {
                     else
                       SliverPadding(
                         padding: EdgeInsets.fromLTRB(
-                          padH,
+                          math.max(padH, (width - 1180.0) / 2.0),
                           0,
-                          padH,
+                          math.max(padH, (width - 1180.0) / 2.0),
                           ctrl.isRunning ? 92 : 28,
                         ),
-                        sliver: SliverToBoxAdapter(
-                          child: Center(
-                            child: ConstrainedBox(
-                              constraints: const BoxConstraints(maxWidth: 1180),
-                              child: GridView.builder(
-                                shrinkWrap: true,
-                                physics: const NeverScrollableScrollPhysics(),
-                                itemCount: filtered.length,
-                                gridDelegate:
-                                    SliverGridDelegateWithFixedCrossAxisCount(
-                                      crossAxisCount: crossAxisCount,
-                                      mainAxisSpacing: gap,
-                                      crossAxisSpacing: gap,
-                                      mainAxisExtent: tileHeight,
-                                    ),
-                                itemBuilder: (_, idx) {
-                                  final activity = filtered[idx];
-                                  final tileState = _resolveTileState(
-                                    activity,
-                                    ctrl,
-                                  );
-                                  return ActivityTile(
-                                    activity: activity,
-                                    tileState: tileState,
-                                    now: ctrl.currentTime,
-                                    isCompact: isCompact,
-                                    anyRunning:
-                                        ctrl.runInProgress || ctrl.accountBusy,
-                                    onTapCard: () =>
-                                        _openActivityDetail(activity),
-                                    onTapAction: () {
-                                      if (!activity.enabled) {
-                                        ctrl.toggleActivity(activity.id, true);
-                                      } else if (!ctrl.runInProgress &&
-                                          !ctrl.accountBusy) {
-                                        ctrl.runSingle(activity.id);
-                                      }
-                                    },
-                                  );
-                                },
+                        sliver: SliverGrid.builder(
+                          itemCount: filtered.length,
+                          gridDelegate:
+                              SliverGridDelegateWithFixedCrossAxisCount(
+                                crossAxisCount: crossAxisCount,
+                                mainAxisSpacing: gap,
+                                crossAxisSpacing: gap,
+                                mainAxisExtent: tileHeight,
                               ),
-                            ),
-                          ),
+                          itemBuilder: (_, idx) {
+                            final activity = filtered[idx];
+                            final tileState = _resolveTileState(
+                              activity,
+                              ctrl,
+                            );
+                            return ActivityTile(
+                              activity: activity,
+                              tileState: tileState,
+                              now: ctrl.currentTime,
+                              isCompact: isCompact,
+                              anyRunning:
+                                  ctrl.runInProgress || ctrl.accountBusy,
+                              onTapCard: () =>
+                                  _openActivityDetail(activity),
+                              onTapAction: () {
+                                if (!activity.enabled) {
+                                  ctrl.toggleActivity(activity.id, true);
+                                } else if (!ctrl.runInProgress &&
+                                    !ctrl.accountBusy) {
+                                  ctrl.runSingle(activity.id);
+                                }
+                              },
+                            );
+                          },
                         ),
                       ),
                   ],

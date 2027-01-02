@@ -26,9 +26,11 @@ bool _ok(Map<String, dynamic> response) =>
 Iterable<Map<String, dynamic>> _objects(Object? value) =>
     value is List ? value.whereType<Map<String, dynamic>>() : const [];
 
+final RegExp _positiveDigitsRe = RegExp(r'^\d+$');
+
 String? _positiveId(Object? value) {
   final id = value?.toString() ?? '';
-  if (!RegExp(r'^\d+$').hasMatch(id)) return null;
+  if (!_positiveDigitsRe.hasMatch(id)) return null;
   final number = int.tryParse(id);
   return number != null && number > 0 ? id : null;
 }

@@ -7,6 +7,10 @@ class FileLogger {
 
   final String logDirPath;
   Future<void> _writes = Future.value();
+  bool _dirEnsured = false;
+  final StringBuffer _pendingRunLines = StringBuffer();
+  final StringBuffer _pendingAppLines = StringBuffer();
+  bool _drainScheduled = false;
 
   Future<void> flush() => _writes;
 
@@ -15,9 +19,26 @@ class FileLogger {
       File('$logDirPath${Platform.pathSeparator}latest-run.log');
 
   Future<void> _ensureDir() async {
+    if (_dirEnsured) return;
     final dir = Directory(logDirPath);
     if (!await dir.exists()) {
       await dir.create(recursive: true);
+    }
+    _dirEnsured = true;
+  }
+
+  Future<void> _flushBuffers() async {
+    if (_pendingRunLines.isEmpty && _pendingAppLines.isEmpty) return;
+    await _ensureDir();
+    if (_pendingRunLines.isNotEmpty) {
+      final chunk = _pendingRunLines.toString();
+      _pendingRunLines.clear();
+      await _latestRunLog.writeAsString(chunk, mode: FileMode.append);
+    }
+    if (_pendingAppLines.isNotEmpty) {
+      final chunk = _pendingAppLines.toString();
+      _pendingAppLines.clear();
+      await _appLog.writeAsString(chunk, mode: FileMode.append);
     }
   }
 
@@ -26,36 +47,55 @@ class FileLogger {
       try {
         await operation();
       } on FileSystemException {
-        // A file log is supplementary to the saved run history.
+        _dirEnsured = false;
       }
     });
   }
 
+  void _scheduleDrain() {
+    if (_drainScheduled) return;
+    _drainScheduled = true;
+    _write(() async {
+      _drainScheduled = false;
+      await _flushBuffers();
+    });
+  }
+
+  static String formatRunEventLine(RunLogEvent event) {
+    final stepPart = event.stepName != null ? '[${event.stepName}] ' : '';
+    return '[${event.timestamp}] [${event.level.name.toUpperCase()}] $stepPart${event.message}\n';
+  }
+
   Future<void> clear() => _write(() async {
+    _pendingRunLines.clear();
+    _pendingAppLines.clear();
+    _dirEnsured = false;
     for (final file in [_appLog, _latestRunLog]) {
       if (await file.exists()) await file.delete();
     }
   });
 
-  Future<void> logApp(String tag, String message) => _write(() async {
-    await _ensureDir();
-    final line = '[${DateTime.now().toIso8601String()}] [$tag] $message\n';
-    await _appLog.writeAsString(line, mode: FileMode.append);
-  });
+  Future<void> logApp(String tag, String message) {
+    _pendingAppLines.write(
+      '[${DateTime.now().toIso8601String()}] [$tag] $message\n',
+    );
+    _scheduleDrain();
+    return _writes;
+  }
 
   Future<void> startRunLog(String header) => _write(() async {
+    await _flushBuffers();
     await _ensureDir();
     await _latestRunLog.writeAsString(
       '=== $header (${DateTime.now().toIso8601String()}) ===\n',
     );
   });
 
-  Future<void> appendRunEvent(RunLogEvent event) => _write(() async {
-    await _ensureDir();
-    final stepPart = event.stepName != null ? '[${event.stepName}] ' : '';
-    final line =
-        '[${event.timestamp}] [${event.level.name.toUpperCase()}] $stepPart${event.message}\n';
-    await _latestRunLog.writeAsString(line, mode: FileMode.append);
-    await _appLog.writeAsString(line, mode: FileMode.append);
-  });
+  Future<void> appendRunEvent(RunLogEvent event) {
+    final line = formatRunEventLine(event);
+    _pendingRunLines.write(line);
+    _pendingAppLines.write(line);
+    _scheduleDrain();
+    return _writes;
+  }
 }

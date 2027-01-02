@@ -1,4 +1,5 @@
 import '../../domain/models/activity_models.dart';
+import 'protocol_utils.dart';
 
 const List<DnfPresetPortal> kDnfPresetPortals = [
   DnfPresetPortal(
@@ -87,8 +88,8 @@ List<DnfPresetPortal> activePresetPortals([DateTime? now]) {
 }
 
 List<ActivityConfig> createBuiltinActivities(String now) {
-  const x6m5 = 'https://x6m5.ams.game.qq.com/ide/';
-  const commIde = 'https://comm.ams.game.qq.com/ide/';
+  const x6m5 = kDefaultIdeBindEndpoint;
+  const commIde = kDefaultIdeEndpoint;
 
   return [
     ActivityConfig(

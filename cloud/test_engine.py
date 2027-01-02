@@ -785,5 +785,344 @@ class CloudChronicleContentTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(action_reported, not fail_feed)
 
 
+class CloudGrillOptimizationTests(unittest.IsolatedAsyncioTestCase):
+    def test_schema_validation_normalizes_kinds_and_rejects_bad_steps(self) -> None:
+        from storage import validate_activity_step
+
+        valid = validate_activities_payload(
+            {
+                "activities": [
+                    {
+                        "id": "act-ext-1",
+                        "name": "云端扩展活动",
+                        "expiresAt": "2027.01.20",
+                        "steps": [
+                            {
+                                "id": "s1",
+                                "name": "助手鉴宝",
+                                "kind": "helperAct",
+                                "helperAct": {
+                                    "activityId": "3088",
+                                    "exchangeCatalog": [
+                                        {"key": "k1", "label": "礼盒×1", "cost": 100},
+                                    ],
+                                },
+                            },
+                            {
+                                "id": "s2",
+                                "name": "自动绑定",
+                                "kind": "ideBind",
+                                "ideBind": {
+                                    "queryChartId": "1",
+                                    "queryToken": "qt",
+                                    "commitChartId": "2",
+                                    "commitToken": "ct",
+                                },
+                            },
+                        ],
+                    }
+                ]
+            }
+        )
+        self.assertEqual(len(valid), 1)
+        self.assertEqual(valid[0]["expiresAt"], "2027-01-20")
+        self.assertEqual(valid[0]["steps"][0]["kind"], "helper_act")
+        self.assertEqual(valid[0]["steps"][1]["kind"], "ide_bind")
+
+        with self.assertRaises(ValueError):
+            validate_activities_payload(
+                [
+                    {"id": "dup", "name": "A", "steps": []},
+                    {"id": "dup", "name": "B", "steps": []},
+                ]
+            )
+
+        for bad_step in (
+            {"id": "s1", "name": "未知类型", "kind": "rpc_unknown"},
+            {"id": "s1", "name": "缺AMS流", "kind": "ams", "ams": {"iActivityId": "1"}},
+            {"id": "s1", "name": "缺IDE配置", "kind": "ide"},
+            {"id": "s1", "name": "缺心悦flow", "kind": "ceiba", "ceiba": {"actId": "1"}},
+            {
+                "id": "s1",
+                "name": "兑换重复Key",
+                "kind": "helper_act",
+                "helperAct": {
+                    "activityId": "1",
+                    "exchangeCatalog": [
+                        {"key": "dup_k", "label": "A"},
+                        {"key": "dup_k", "label": "B"},
+                    ],
+                },
+            },
+            {"id": "s1", "name": "坏URL", "kind": "http", "http": {"url": "ftp://bad.host/x"}},
+            {"id": "s1", "name": "负延迟", "kind": "chronicle", "delayMs": -1},
+            {"id": "s1", "name": "重试超限", "kind": "chronicle", "maxRetries": 20},
+        ):
+            with self.assertRaises(ValueError):
+                validate_activity_step(bad_step, activity_name="测试", step_index=0)
+
+    def test_cookie_jar_host_cache_invalidation_and_safe_header_formatting(self) -> None:
+        from engine import StoredCookie
+
+        jar = CookieJar(
+            [
+                {"name": "p_skey", "value": "v1", "domain": ".qq.com"},
+                {"name": "bad_ctrl", "value": "line1\r\nline2", "domain": ".qq.com"},
+                {"name": "bad_unicode", "value": "中文值", "domain": ".qq.com"},
+            ]
+        )
+        self.assertEqual(jar.get_cookies_map_for_url("https://dnf.qq.com/cp/")["p_skey"], "v1")
+        self.assertEqual(jar.build_cookie_header_for_url("https://dnf.qq.com/cp/"), "p_skey=v1")
+
+        jar.set_cookie(StoredCookie(name="p_skey", value="v2_updated", domain=".qq.com"))
+        self.assertEqual(
+            jar.get_cookies_map_for_url("https://dnf.qq.com/cp/")["p_skey"],
+            "v2_updated",
+        )
+        jar.set_cookie(StoredCookie(name="p_skey", value="", domain=".qq.com"))
+        self.assertNotIn("p_skey", jar.get_cookies_map_for_url("https://dnf.qq.com/cp/"))
+
+    def test_ceiba_extra_data_and_http_put_patch_and_parsed_data_reuse(self) -> None:
+        import json
+
+        jar = CookieJar(
+            [
+                {"name": "p_skey", "value": "test", "domain": ".qq.com"},
+                {"name": "openid", "value": "OID77", "domain": ".qq.com"},
+                {"name": "access_token", "value": "AT77", "domain": ".qq.com"},
+            ]
+        )
+        account = {
+            "uin": "10001",
+            "areaId": "11",
+            "areaName": "浙江一区",
+            "roleId": "888",
+            "roleName": "剑魂",
+        }
+        act = {"id": "a1", "name": "心悦", "url": "https://tgclub.qq.com/"}
+
+        ceiba_req = build_step_request(
+            account=account,
+            activity=act,
+            step={
+                "id": "c1",
+                "name": "心悦扩展",
+                "kind": "ceiba",
+                "ceiba": {
+                    "actId": "5001",
+                    "flowId": "flow_x",
+                    "extraData": {
+                        "area": "{{areaId}}",
+                        "nested": {"label": "{{areaName}}", "ids": ["{{roleId}}", "{{openid}}"]},
+                    },
+                },
+            },
+            cookie_jar=jar,
+        )
+        outer = json.loads(ceiba_req["body"])
+        inner = json.loads(outer["data"])
+        self.assertEqual(inner["area"], "11")
+        self.assertEqual(inner["nested"]["label"], "浙江一区")
+        self.assertEqual(inner["nested"]["ids"], ["888", "OID77"])
+
+        patch_req = build_step_request(
+            account=account,
+            activity=act,
+            step={
+                "id": "h1",
+                "name": "PATCH步骤",
+                "kind": "http",
+                "http": {
+                    "url": "https://dnf.qq.com/api/item?g_tk={{g_tk}}",
+                    "method": "PATCH",
+                    "bodyType": "raw",
+                    "body": '{"role":"{{roleId}}","area":"{{areaName}}"}',
+                },
+            },
+            cookie_jar=jar,
+        )
+        self.assertEqual(patch_req["method"], "PATCH")
+        self.assertIn("g_tk=2090756197", patch_req["url"])
+        self.assertEqual(patch_req["body"], '{"role":"888","area":"浙江一区"}')
+
+        parsed = parse_tencent_api_response(
+            '{"flowRet":{"iRet":"0","sMsg":"ok"},"modRet":{"iRet":"0","sMsg":"ok","sPackageName":"契约×3"}}',
+            200,
+        )
+        self.assertEqual(parsed.outcome, "success")
+        self.assertIsInstance(parsed.data, dict)
+        self.assertEqual(parsed.data["modRet"]["sPackageName"], "契约×3")
+
+    async def test_custom_step_handlers_and_helper_act_extensibility_and_storage_expiry_fast_path(self) -> None:
+        import json
+        from datetime import datetime
+        from unittest.mock import patch
+        from urllib.parse import parse_qs
+
+        from engine import HttpResponseData, run_activities_batch, run_helper_act_automation
+        from storage import CloudStorage
+
+        # 1) Custom step_handlers injection in run_activities_batch
+        async def custom_http_handler(ctx):
+            return ctx.result(
+                outcome="success",
+                ret_code="0",
+                message="自定义云端Handler成功",
+                rewards=["扩展模块奖励×1"],
+            )
+
+        summary, _, _ = await run_activities_batch(
+            account={"uin": "10001", "areaId": "1", "roleId": "2"},
+            cookies=[],
+            activities=[
+                {
+                    "id": "act-inj",
+                    "name": "注入测试",
+                    "steps": [
+                        {
+                            "id": "s1",
+                            "name": "HTTP注入",
+                            "kind": "http",
+                            "http": {"url": "https://example.com/noop"},
+                        }
+                    ],
+                }
+            ],
+            settings={"minDelayMs": 0, "maxDelayMs": 0},
+            step_handlers={"http": custom_http_handler},
+        )
+        self.assertEqual(summary["successCount"], 1)
+        self.assertEqual(summary["rewards"], ["扩展模块奖励×1"])
+
+        # 2) helper_act custom actions, extraParams, currencyField, remainTimesField, directCompleteTaskTypes + truncation
+        state = {"coin": 900, "draws": 1, "task": 0, "box": 0}
+        redeemed: list[str] = []
+        extra_seen: list[str] = []
+
+        async def fake_fetch(client, cookie_jar, url, *, method="GET", headers=None, body=None, follow_redirects=True):
+            params = {k: v[-1] for k, v in parse_qs(body or "").items()}
+            extra_seen.append(f"{params.get('bindArea')}:{params.get('bindRole')}")
+            if "r=spring/state" in url:
+                payload = {
+                    "result": 0,
+                    "returnCode": 0,
+                    "data": {
+                        "luckyCoin": state["coin"],
+                        "freeDraws": state["draws"],
+                        "usedTimes": 0,
+                        "taskList": [
+                            {"id": "t_quiz", "type": "quiz_checkin", "title": "答题", "status": state["task"]}
+                        ],
+                        "cumRewardList": [],
+                        "exchangeList": [
+                            {
+                                "id": "ex_high",
+                                "point": 800,
+                                "totalLimit": 0,
+                                "totalLimitReached": False,
+                                "userLimit": 2,
+                                "userPickedCount": state["box"],
+                                "userLimitReached": state["box"] >= 2,
+                                "canRedeem": state["coin"] >= 800 and state["box"] < 2,
+                                "rewardList": [{"name": "稀有礼盒", "num": 1}],
+                            },
+                            {
+                                "id": "ex_low",
+                                "point": 300,
+                                "totalLimit": 0,
+                                "totalLimitReached": False,
+                                "userLimit": 5,
+                                "userPickedCount": 0,
+                                "userLimitReached": False,
+                                "canRedeem": state["coin"] >= 300,
+                                "rewardList": [{"name": "疲劳药", "num": 1}],
+                            },
+                        ],
+                    },
+                }
+            elif "r=spring/finishTask" in url:
+                state["task"] = 1
+                payload = {"result": 0, "returnCode": 0, "data": {}}
+            elif "r=spring/claimTask" in url:
+                state["task"] = 2
+                payload = {"result": 0, "returnCode": 0, "data": {"rewardList": [{"name": "抽奖券", "num": 1}]}}
+            elif "r=spring/drawOnce" in url:
+                state["draws"] -= 1
+                state["coin"] += 300
+                payload = {"result": 0, "returnCode": 0, "data": {"luckyCoin": state["coin"], "freeDraws": state["draws"]}}
+            elif "r=spring/redeem" in url:
+                rid = params["rewardId"]
+                redeemed.append(rid)
+                state["coin"] -= 800
+                state["box"] += 1
+                payload = {"result": 0, "returnCode": 0, "data": {"rewardList": [{"name": "稀有礼盒", "num": 1}]}}
+            else:
+                raise AssertionError(f"Unexpected URL: {url}")
+            return HttpResponseData(status_code=200, content=json.dumps(payload).encode("utf-8"), headers={})
+
+        with patch("engine.direct_fetch", side_effect=fake_fetch):
+            res = await run_helper_act_automation(
+                account={
+                    "uin": "100000001",
+                    "areaId": "16",
+                    "roleId": "77777",
+                    "helperAuth": {"userId": "372928448", "token": "tok"},
+                },
+                activity_id="act-spring",
+                activity_name="新春助手",
+                step_id="s1",
+                step_name="全自动",
+                config={
+                    "activityId": "3088",
+                    "routePrefix": "spring",
+                    "currencyName": "福币",
+                    "currencyField": "luckyCoin",
+                    "remainTimesField": "freeDraws",
+                    "actions": {
+                        "getInfo": "state",
+                        "taskComplete": "finishTask",
+                        "pickUpTaskReward": "claimTask",
+                        "lottery": "drawOnce",
+                        "exchange": "redeem",
+                    },
+                    "extraParams": {"bindArea": "{{areaId}}", "bindRole": "{{roleId}}"},
+                    "directCompleteTaskTypes": ["quiz_checkin"],
+                    "truncateExchange": True,
+                    "exchangeCatalog": [
+                        {"key": "high", "label": "稀有礼盒×1", "matchKeyword": "稀有礼盒", "cost": 800},
+                        {"key": "low", "label": "疲劳药×1", "matchKeyword": "疲劳药", "cost": 300},
+                    ],
+                },
+                client=None,
+                cookie_jar=CookieJar(),
+            )
+        self.assertEqual(res["outcome"], "success")
+        self.assertTrue(all(x == "16:77777" for x in extra_seen))
+        self.assertEqual(redeemed, ["ex_high"])
+        self.assertEqual(state["coin"], 400)
+
+        # 3) CloudStorage _next_expiry_at fast-path skips redundant purges until deadline passes
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            clock = [datetime(2027, 1, 10, 12, 0, 0, tzinfo=TZ_SHANGHAI)]
+            storage = CloudStorage(data_dir=tmp_dir, now_fn=lambda: clock[0])
+            await storage.set_activities(
+                [
+                    {"id": "exp-soon", "name": "15日到期", "expiresAt": "2027-01-15", "steps": []},
+                    {"id": "perm", "name": "长期", "steps": []},
+                ]
+            )
+            v1 = storage.get_activities_doc()["version"]
+            # Fast-path before 2027-01-16T00:00:00+08:00 returns [] immediately without touching version
+            clock[0] = datetime(2027, 1, 15, 23, 59, 59, tzinfo=TZ_SHANGHAI)
+            self.assertEqual(await storage.purge_expired_activities(), [])
+            self.assertEqual(storage.get_activities_doc()["version"], v1)
+
+            # Once deadline passes, purge triggers and advances _next_expiry_at to None
+            clock[0] = datetime(2027, 1, 16, 0, 0, 0, tzinfo=TZ_SHANGHAI)
+            removed = await storage.purge_expired_activities()
+            self.assertEqual([a["id"] for a in removed], ["exp-soon"])
+            self.assertGreater(storage.get_activities_doc()["version"], v1)
+
+
 if __name__ == "__main__":
     unittest.main()

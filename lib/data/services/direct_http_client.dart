@@ -53,21 +53,8 @@ class DirectHttpClient {
   final CookieJarStore cookieJar;
   late final HttpClient _client;
 
-  static final RegExp _asciiValRe = RegExp(r'^[\x20-\x7e]*$');
-  static final RegExp _cookieNameRe = RegExp(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$");
-
-  String buildCookieHeaderForUrl(String url) {
-    final merged = cookieJar.getCookiesMapForUrl(url);
-    return merged.entries
-        .where(
-          (e) =>
-              e.value.isNotEmpty &&
-              _cookieNameRe.hasMatch(e.key) &&
-              _asciiValRe.hasMatch(e.value),
-        )
-        .map((e) => '${e.key}=${e.value}')
-        .join('; ');
-  }
+  String buildCookieHeaderForUrl(String url) =>
+      cookieJar.buildCookieHeaderForUrl(url);
 
   Future<HttpResponseData> fetch(
     String url, {
@@ -90,7 +77,7 @@ class DirectHttpClient {
 
       var hasExplicitCookie = false;
       for (final entry in headers.entries) {
-        if (!_asciiValRe.hasMatch(entry.value)) continue;
+        if (!CookieJarStore.asciiCookieValueRe.hasMatch(entry.value)) continue;
         if (entry.key.toLowerCase() == 'cookie') {
           hasExplicitCookie = true;
         }

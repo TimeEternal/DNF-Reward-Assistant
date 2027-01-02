@@ -5,9 +5,44 @@ import '../../domain/models/activity_models.dart';
 import '../../domain/models/run_models.dart';
 import 'chronicle_engine.dart';
 import 'direct_http_client.dart';
+import 'gtk_utils.dart';
 import 'protocol_utils.dart';
 
-const String _nativeApiBase = 'https://api.dnfhelper.qq.com';
+const List<String> _defaultCurrencyKeys = [
+  'stone',
+  'point',
+  'points',
+  'score',
+  'coin',
+];
+const List<String> _defaultRemainTimesKeys = [
+  'remainTimes',
+  'leftTimes',
+  'lotteryTimes',
+];
+const Set<String> _defaultDirectTaskTypes = {
+  'share',
+  'sign',
+  'daily_sign',
+  'visit',
+  'browse_page',
+};
+
+int? _readFirstInt(
+  Map<String, dynamic> obj,
+  String? preferredKey,
+  List<String> fallbacks,
+) {
+  if (preferredKey != null && preferredKey.isNotEmpty) {
+    final direct = parseDynamicInt(obj[preferredKey]);
+    if (direct != null) return direct;
+  }
+  for (final key in fallbacks) {
+    final val = parseDynamicInt(obj[key]);
+    if (val != null) return val;
+  }
+  return null;
+}
 
 String _formatRewardList(dynamic rawList) {
   if (rawList is! List) return '';
@@ -119,43 +154,28 @@ Future<StepExecutionResult> runHelperActAutomation({
     roleId = helper.uniqueRoleId.trim();
   }
 
-  final verifyHeader = buildClsqVerifyHeader(token, uin, userId);
+  final verifyHeader = buildHelperClsqVerifyHeader(token, uin, userId);
   final referer = (config.referer?.trim().isNotEmpty ?? false)
       ? config.referer!.trim()
-      : 'https://dzhu.qq.com/';
-  final origin = Uri.tryParse(config.baseUrl)?.origin ?? 'https://dzhu.qq.com';
+      : kDzhuReferer;
+  final origin = extractOrigin(config.baseUrl, fallback: 'https://dzhu.qq.com');
+
+  final nativeApi = HelperNativeApiClient(
+    fetcher: fetcher,
+    userId: userId,
+    token: token,
+    uin: uin,
+    accountId: account.id,
+    cGameId: cGameId,
+    subGameId: subGameId,
+    gameId: subGameId,
+  );
 
   Future<Map<String, dynamic>> nativePost(
     String subPath, [
     Map<String, String> extra = const {},
-  ]) async {
-    final payload = <String, String>{
-      'userId': userId,
-      'token': token,
-      'cGameId': cGameId,
-      'cCurrentGameId': subGameId,
-      'gameId': subGameId,
-      'cLoginType': '1',
-      'cSystem': 'android',
-      'cClientVersionCode': kChronicleVersionCode,
-      'cClientVersionName': kChronicleVersionName,
-      'cRand': DateTime.now().millisecondsSinceEpoch.toString(),
-      'uin': uin,
-      ...extra,
-    };
-    final res = await fetcher(
-      '$_nativeApiBase$subPath',
-      method: 'POST',
-      headers: {
-        'Clsq-Verify': verifyHeader,
-        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-        'User-Agent': 'GameHelper/$kChronicleVersionName Android',
-      },
-      body: encodeFormParams(payload, skipEmpty: true),
-      followRedirects: true,
-    );
-    return decodeJsonObjectOrError(res.textUtf8());
-  }
+  ]) =>
+      nativeApi.post(subPath, extra, true);
 
   // Fallback: resolve roleId / areaId from DNF Helper mainroles when user hasn't saved default role.
   if (roleId.isEmpty || areaId.isEmpty) {
@@ -194,11 +214,21 @@ Future<StepExecutionResult> runHelperActAutomation({
   }
 
   Future<Map<String, dynamic>> actPost(
-    String action, [
+    String actionKey, [
     Map<String, String> extra = const {},
   ]) async {
+    final action = config.resolveAction(actionKey);
     final sep = config.baseUrl.contains('?') ? '&' : '?';
     final url = '${config.baseUrl}${sep}r=${config.routePrefix}/$action';
+    final templateVars = <String, String>{
+      'uin': uin,
+      'userId': userId,
+      'area': areaId,
+      'areaId': areaId,
+      'roleId': roleId,
+      'activityId': config.activityId,
+      'timestamp': DateTime.now().millisecondsSinceEpoch.toString(),
+    };
     final payload = <String, String>{
       'gameId': subGameId,
       'cCurrentGameId': subGameId,
@@ -211,6 +241,9 @@ Future<StepExecutionResult> runHelperActAutomation({
       if (areaId.isNotEmpty) 'areaId': areaId,
       if (areaId.isNotEmpty) 'serverId': areaId,
       if (roleId.isNotEmpty) 'originalRoleId': roleId,
+      if (config.extraParams != null)
+        for (final e in config.extraParams!.entries)
+          e.key: interpolateTemplate(e.value, templateVars),
       ...extra,
     };
     final res = await fetcher(
@@ -311,9 +344,15 @@ Future<StepExecutionResult> runHelperActAutomation({
 
     Map<String, dynamic> info =
         Map<String, dynamic>.from(infoResp['data'] as Map);
-    var stone = parseDynamicInt(info['stone']) ?? 0;
-    var remainTimes = parseDynamicInt(info['remainTimes']) ?? 0;
+    var stone =
+        _readFirstInt(info, config.currencyField, _defaultCurrencyKeys) ?? 0;
+    var remainTimes =
+        _readFirstInt(info, config.remainTimesField, _defaultRemainTimesKeys) ??
+            0;
     var usedTimes = parseDynamicInt(info['usedTimes']) ?? 0;
+    final directTaskTypes = config.directCompleteTaskTypes != null
+        ? config.directCompleteTaskTypes!.map((e) => e.toLowerCase()).toSet()
+        : _defaultDirectTaskTypes;
     onSubLog?.call(
       RunLogLevel.info,
       '初始状态：${config.currencyName}=$stone，剩余抽奖次数=$remainTimes，累计消耗=$usedTimes',
@@ -324,8 +363,15 @@ Future<StepExecutionResult> runHelperActAutomation({
       if (isAuthExpiredResp(next)) return false;
       if (isOkResp(next) && next['data'] is Map) {
         info = Map<String, dynamic>.from(next['data'] as Map);
-        stone = parseDynamicInt(info['stone']) ?? stone;
-        remainTimes = parseDynamicInt(info['remainTimes']) ?? remainTimes;
+        stone =
+            _readFirstInt(info, config.currencyField, _defaultCurrencyKeys) ??
+                stone;
+        remainTimes = _readFirstInt(
+              info,
+              config.remainTimesField,
+              _defaultRemainTimesKeys,
+            ) ??
+            remainTimes;
         usedTimes = parseDynamicInt(info['usedTimes']) ?? usedTimes;
       }
       return true;
@@ -347,9 +393,10 @@ Future<StepExecutionResult> runHelperActAutomation({
         if (status != 0) continue;
         final tId = (task['id'] ?? '').toString().trim();
         final tType = (task['type'] ?? '').toString().trim();
+        final tTypeLower = tType.toLowerCase();
         final tTitle = (task['title'] ?? tId).toString().trim();
 
-        if (tType == 'share' ||
+        if (directTaskTypes.contains(tTypeLower) ||
             (config.shareTaskFallbackId?.isNotEmpty == true &&
                 tId == config.shareTaskFallbackId)) {
           final targetId =
@@ -477,9 +524,11 @@ Future<StepExecutionResult> runHelperActAutomation({
         final data = drawRes['data'] is Map
             ? Map<String, dynamic>.from(drawRes['data'] as Map)
             : const <String, dynamic>{};
-        final nextStone = parseDynamicInt(data['stone']);
+        final nextStone =
+            _readFirstInt(data, config.currencyField, _defaultCurrencyKeys);
         final gained = parseDynamicInt(data['addStone']) ??
             parseDynamicInt(data['gainStone']) ??
+            parseDynamicInt(data['addPoint']) ??
             (nextStone != null ? nextStone - beforeStone : 0);
         if (nextStone != null) {
           stone = nextStone;
@@ -487,7 +536,11 @@ Future<StepExecutionResult> runHelperActAutomation({
           stone += gained;
         }
         if (gained > 0) totalStoneGained += gained;
-        final nextRemain = parseDynamicInt(data['remainTimes']);
+        final nextRemain = _readFirstInt(
+          data,
+          config.remainTimesField,
+          _defaultRemainTimesKeys,
+        );
         remainTimes = nextRemain ?? (remainTimes - 1);
         onSubLog?.call(
           RunLogLevel.success,

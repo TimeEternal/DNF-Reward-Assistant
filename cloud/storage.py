@@ -32,6 +32,28 @@ _DATE_TIME_RE = re.compile(
 _LEGACY_NAME_EXPIRY_RE = re.compile(
     r"[（(]\s*(?:(\d{4})\s*[-/.年]\s*)?(\d{1,2})\s*[-/.月]\s*(\d{1,2})\s*日?\s*(?:止|截止|结束)\s*[）)]\s*$"
 )
+_HTTP_URL_RE = re.compile(r"^https?://[^\s/$.?#].[^\s]*$", re.IGNORECASE)
+
+_STEP_KIND_ALIASES: dict[str, str] = {
+    "ams": "ams",
+    "ide": "ide",
+    "ide_bind": "ide_bind",
+    "idebind": "ide_bind",
+    "ceiba": "ceiba",
+    "chronicle": "chronicle",
+    "helper_act": "helper_act",
+    "helperact": "helper_act",
+    "http": "http",
+}
+
+_MAX_EXPIRY_CACHE = 256
+_NORMALIZED_EXPIRY_CACHE: dict[str, Optional[str]] = {}
+_PARSED_EXPIRY_CACHE: dict[str, Optional[datetime]] = {}
+
+
+def normalize_step_kind(raw_kind: Any) -> Optional[str]:
+    key = str(raw_kind or "").strip().lower()
+    return _STEP_KIND_ALIASES.get(key)
 
 
 def now_shanghai_iso(now: Optional[datetime] = None) -> str:
@@ -45,6 +67,17 @@ def normalize_expires_at(raw: Any, *, strict: bool = False) -> Optional[str]:
     text = str(raw).strip()
     if not text:
         return None
+    if text in _NORMALIZED_EXPIRY_CACHE:
+        cached = _NORMALIZED_EXPIRY_CACHE[text]
+        if cached is None and strict:
+            raise ValueError(f"无效的活动截止时间格式：{text}（应为 YYYY-MM-DD 或 ISO 时间）")
+        return cached
+
+    def _remember(val: Optional[str]) -> Optional[str]:
+        if len(_NORMALIZED_EXPIRY_CACHE) >= _MAX_EXPIRY_CACHE:
+            _NORMALIZED_EXPIRY_CACHE.clear()
+        _NORMALIZED_EXPIRY_CACHE[text] = val
+        return val
 
     date_match = _DATE_ONLY_RE.match(text)
     if date_match:
@@ -52,10 +85,11 @@ def normalize_expires_at(raw: Any, *, strict: bool = False) -> Optional[str]:
         try:
             datetime(year, month, day)
         except ValueError as exc:
+            _remember(None)
             if strict:
                 raise ValueError(f"无效的活动截止日期：{text}") from exc
             return None
-        return f"{year:04d}-{month:02d}-{day:02d}"
+        return _remember(f"{year:04d}-{month:02d}-{day:02d}")
 
     dt_match = _DATE_TIME_RE.match(text)
     if dt_match:
@@ -78,11 +112,13 @@ def normalize_expires_at(raw: Any, *, strict: bool = False) -> Optional[str]:
         try:
             datetime.fromisoformat(normalized.replace("Z", "+00:00"))
         except ValueError as exc:
+            _remember(None)
             if strict:
                 raise ValueError(f"无效的活动截止时间：{text}") from exc
             return None
-        return normalized
+        return _remember(normalized)
 
+    _remember(None)
     if strict:
         raise ValueError(f"无效的活动截止时间格式：{text}（应为 YYYY-MM-DD 或 ISO 时间）")
     return None
@@ -92,14 +128,24 @@ def parse_activity_expiry(raw: Any) -> Optional[datetime]:
     normalized = normalize_expires_at(raw, strict=False)
     if not normalized:
         return None
+    if normalized in _PARSED_EXPIRY_CACHE:
+        return _PARSED_EXPIRY_CACHE[normalized]
+
+    resolved: Optional[datetime]
     date_match = _DATE_ONLY_RE.match(normalized)
     if date_match:
         year, month, day = (int(date_match.group(1)), int(date_match.group(2)), int(date_match.group(3)))
-        return datetime(year, month, day, tzinfo=TZ_SHANGHAI) + timedelta(days=1)
-    try:
-        return datetime.fromisoformat(normalized.replace("Z", "+00:00")).astimezone(TZ_SHANGHAI)
-    except ValueError:
-        return None
+        resolved = datetime(year, month, day, tzinfo=TZ_SHANGHAI) + timedelta(days=1)
+    else:
+        try:
+            resolved = datetime.fromisoformat(normalized.replace("Z", "+00:00")).astimezone(TZ_SHANGHAI)
+        except ValueError:
+            resolved = None
+
+    if len(_PARSED_EXPIRY_CACHE) >= _MAX_EXPIRY_CACHE:
+        _PARSED_EXPIRY_CACHE.clear()
+    _PARSED_EXPIRY_CACHE[normalized] = resolved
+    return resolved
 
 
 def infer_expires_at_from_name(
@@ -216,6 +262,104 @@ def validate_schedule_times(raw_times: Any) -> list[str]:
     return sorted(normalized)
 
 
+def validate_activity_step(
+    raw_step: Any,
+    *,
+    activity_name: str,
+    step_index: int,
+) -> dict[str, Any]:
+    if not isinstance(raw_step, dict):
+        raise ValueError(f"活动「{activity_name}」的第 {step_index + 1} 步不是有效的 JSON 对象")
+
+    step_id = str(raw_step.get("id") or "").strip()
+    step_name = str(raw_step.get("name") or "").strip()
+    label = f"「{step_name}」" if step_name else f"第 {step_index + 1} 步"
+    if not step_id or not step_name:
+        raise ValueError(f"活动「{activity_name}」的{label}缺少 id 或 name")
+
+    raw_kind = str(raw_step.get("kind") or "").strip()
+    kind = normalize_step_kind(raw_kind)
+    if kind is None:
+        raise ValueError(f'活动「{activity_name}」的步骤{label}包含未知类型 "{raw_kind}"')
+
+    delay_ms = raw_step.get("delayMs")
+    if delay_ms is not None and (isinstance(delay_ms, bool) or not isinstance(delay_ms, (int, float)) or delay_ms < 0):
+        raise ValueError(f"活动「{activity_name}」的步骤{label} delayMs 必须为非负数字")
+
+    max_retries = raw_step.get("maxRetries")
+    if max_retries is not None and (
+        isinstance(max_retries, bool)
+        or not isinstance(max_retries, (int, float))
+        or max_retries < 0
+        or max_retries > 10
+    ):
+        raise ValueError(f"活动「{activity_name}」的步骤{label} maxRetries 必须在 0~10 之间")
+
+    def _require_section(section_key: str) -> dict[str, Any]:
+        sec = raw_step.get(section_key)
+        if not isinstance(sec, dict):
+            raise ValueError(f"活动「{activity_name}」的步骤{label}缺少 {section_key} 配置对象")
+        return sec
+
+    def _require_fields(sec: dict[str, Any], section_key: str, fields: tuple[str, ...]) -> None:
+        for f_name in fields:
+            if not str(sec.get(f_name) or "").strip():
+                raise ValueError(
+                    f"活动「{activity_name}」的步骤{label}（{section_key}）缺少必填字段 {f_name}"
+                )
+
+    if kind == "ams":
+        _require_fields(_require_section("ams"), "ams", ("iActivityId", "iFlowId"))
+    elif kind == "ide":
+        _require_fields(_require_section("ide"), "ide", ("iChartId", "sIdeToken"))
+    elif kind == "ide_bind":
+        _require_fields(
+            _require_section("ideBind"),
+            "ideBind",
+            ("queryChartId", "queryToken", "commitChartId", "commitToken"),
+        )
+    elif kind == "ceiba":
+        _require_fields(_require_section("ceiba"), "ceiba", ("actId", "flowId"))
+    elif kind == "chronicle":
+        sec = raw_step.get("chronicle")
+        if sec is not None and not isinstance(sec, dict):
+            raise ValueError(f"活动「{activity_name}」的步骤{label} chronicle 配置必须为对象")
+    elif kind == "helper_act":
+        cfg = _require_section("helperAct")
+        _require_fields(cfg, "helperAct", ("activityId",))
+        catalog = cfg.get("exchangeCatalog")
+        if catalog is not None:
+            if not isinstance(catalog, list):
+                raise ValueError(f"活动「{activity_name}」的步骤{label} exchangeCatalog 必须为数组")
+            seen_keys: set[str] = set()
+            for entry in catalog:
+                if not isinstance(entry, dict):
+                    raise ValueError(f"活动「{activity_name}」的步骤{label} exchangeCatalog 包含非对象项")
+                item_key = str(entry.get("key") or "").strip()
+                item_label = str(entry.get("label") or "").strip()
+                if not item_key or not item_label:
+                    raise ValueError(
+                        f"活动「{activity_name}」的步骤{label} exchangeCatalog 项缺少 key 或 label"
+                    )
+                if item_key in seen_keys:
+                    raise ValueError(
+                        f'活动「{activity_name}」的步骤{label} exchangeCatalog 存在重复 key "{item_key}"'
+                    )
+                seen_keys.add(item_key)
+    elif kind == "http":
+        cfg = _require_section("http")
+        _require_fields(cfg, "http", ("url",))
+        url = str(cfg.get("url") or "").strip()
+        if not _HTTP_URL_RE.match(url):
+            raise ValueError(f"活动「{activity_name}」的步骤{label}包含无效的 HTTP URL：{url}")
+
+    normalized_step = dict(raw_step)
+    normalized_step["id"] = step_id
+    normalized_step["name"] = step_name
+    normalized_step["kind"] = kind
+    return normalized_step
+
+
 def validate_activities_payload(raw: Any) -> list[dict[str, Any]]:
     """Validate uploaded cloud activities JSON (list or {'activities': [...]})"""
     if isinstance(raw, dict) and isinstance(raw.get("activities"), list):
@@ -226,6 +370,7 @@ def validate_activities_payload(raw: Any) -> list[dict[str, Any]]:
         raise ValueError("活动 JSON 格式无效：需要活动数组或包含 activities 字段的对象")
 
     cleaned: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
     for idx, item in enumerate(items):
         if not isinstance(item, dict):
             raise ValueError(f"第 {idx + 1} 项不是有效的 JSON 对象")
@@ -234,9 +379,19 @@ def validate_activities_payload(raw: Any) -> list[dict[str, Any]]:
         steps = item.get("steps")
         if not act_id or not act_name:
             raise ValueError(f"第 {idx + 1} 项缺少 id 或 name")
+        if act_id in seen_ids:
+            raise ValueError(f'活动列表中存在重复的活动 ID "{act_id}"')
+        seen_ids.add(act_id)
         if not isinstance(steps, list):
             raise ValueError(f"活动「{act_name}」缺少 steps 数组")
+        validated_steps = [
+            validate_activity_step(raw_step, activity_name=act_name, step_index=s_idx)
+            for s_idx, raw_step in enumerate(steps)
+        ]
         normalized_item = dict(item)
+        normalized_item["id"] = act_id
+        normalized_item["name"] = act_name
+        normalized_item["steps"] = validated_steps
         if "expiresAt" in normalized_item:
             normalized_exp = normalize_expires_at(normalized_item.get("expiresAt"), strict=True)
             if normalized_exp:
@@ -301,9 +456,36 @@ class CloudStorage:
         self._accounts: dict[str, dict[str, Any]] = {}
         self._activities_doc: dict[str, Any] = {}
         self._history: list[dict[str, Any]] = []
+        self._cached_defaults: Optional[list[dict[str, Any]]] = None
+        self._next_expiry_at: Optional[datetime] = None
+        self._has_dirty_expiry: bool = False
 
     def current_time(self) -> datetime:
         return self._now_fn().astimezone(TZ_SHANGHAI)
+
+    def _refresh_expiry_horizon(self) -> None:
+        activities = self._activities_doc.get("activities")
+        if not isinstance(activities, list):
+            self._next_expiry_at = None
+            self._has_dirty_expiry = False
+            return
+        earliest: Optional[datetime] = None
+        dirty = False
+        for item in activities:
+            if not isinstance(item, dict):
+                dirty = True
+                continue
+            if "expiresAt" not in item:
+                continue
+            raw_exp = item.get("expiresAt")
+            normalized = normalize_expires_at(raw_exp, strict=False)
+            if normalized != raw_exp:
+                dirty = True
+            exp_dt = parse_activity_expiry(normalized) if normalized else None
+            if exp_dt is not None and (earliest is None or exp_dt < earliest):
+                earliest = exp_dt
+        self._next_expiry_at = earliest
+        self._has_dirty_expiry = dirty
 
     def _read_json(self, path: Path) -> Any:
         with path.open("r", encoding="utf-8") as fh:
@@ -317,11 +499,19 @@ class CloudStorage:
             fh.write("\n")
         os.replace(tmp_path, path)
 
+    async def _write_json_atomic_async(self, path: Path, payload: Any) -> None:
+        await asyncio.to_thread(self._write_json_atomic, path, payload)
+
     def _load_default_activities(self) -> list[dict[str, Any]]:
+        if self._cached_defaults is not None:
+            return [dict(item) for item in self._cached_defaults]
         if not self.default_activities_path.exists():
             return []
         raw = self._read_json(self.default_activities_path)
-        return raw if isinstance(raw, list) else []
+        if isinstance(raw, list):
+            self._cached_defaults = [dict(item) for item in raw if isinstance(item, dict)]
+            return [dict(item) for item in self._cached_defaults]
+        return []
 
     async def init(self) -> None:
         async with self._lock:
@@ -417,6 +607,7 @@ class CloudStorage:
                     "activities": active_defaults,
                 }
                 self._write_json_atomic(self.activities_path, self._activities_doc)
+            self._refresh_expiry_horizon()
 
             # 4. History
             if self.history_path.exists():
@@ -463,7 +654,7 @@ class CloudStorage:
                 next_cfg["maxDelayMs"] = max(next_cfg["minDelayMs"], min(20000, int(max_delay_ms)))
 
             self._config = next_cfg
-            self._write_json_atomic(self.config_path, self._config)
+            await self._write_json_atomic_async(self.config_path, self._config)
             return dict(self._config)
 
     def get_activities_doc(self) -> dict[str, Any]:
@@ -494,12 +685,22 @@ class CloudStorage:
                 "source": source,
                 "activities": active,
             }
-            self._write_json_atomic(self.activities_path, self._activities_doc)
+            self._refresh_expiry_horizon()
+            await self._write_json_atomic_async(self.activities_path, self._activities_doc)
             return self.get_activities_doc()
 
     async def purge_expired_activities(self) -> list[dict[str, Any]]:
+        current_now = self.current_time()
+        if not self._has_dirty_expiry and (
+            self._next_expiry_at is None or current_now < self._next_expiry_at
+        ):
+            return []
         async with self._lock:
             current_now = self.current_time()
+            if not self._has_dirty_expiry and (
+                self._next_expiry_at is None or current_now < self._next_expiry_at
+            ):
+                return []
             current_list = list(self._activities_doc.get("activities") or [])
             active, removed, changed = hydrate_and_prune_activities(
                 current_list,
@@ -507,6 +708,7 @@ class CloudStorage:
                 now=current_now,
             )
             if not changed:
+                self._refresh_expiry_horizon()
                 return []
             current_ver = int(self._activities_doc.get("version") or 1)
             self._activities_doc = {
@@ -515,7 +717,8 @@ class CloudStorage:
                 "source": self._activities_doc.get("source", "default"),
                 "activities": active,
             }
-            self._write_json_atomic(self.activities_path, self._activities_doc)
+            self._refresh_expiry_horizon()
+            await self._write_json_atomic_async(self.activities_path, self._activities_doc)
             return removed
 
     async def reset_activities(self) -> dict[str, Any]:
@@ -614,7 +817,7 @@ class CloudStorage:
                 "lastSummary": prev_summary,
             }
             self._accounts[uin] = entry
-            self._write_json_atomic(self.accounts_path, self._accounts)
+            await self._write_json_atomic_async(self.accounts_path, self._accounts)
             return self.sanitize_account(entry)
 
     async def update_account_auth_status(
@@ -638,7 +841,7 @@ class CloudStorage:
                     "authExpiredActivities": [],
                 }
             self._accounts[uin] = entry
-            self._write_json_atomic(self.accounts_path, self._accounts)
+            await self._write_json_atomic_async(self.accounts_path, self._accounts)
             return self.sanitize_account(entry)
 
     async def update_account_meta(
@@ -683,7 +886,7 @@ class CloudStorage:
                 entry["account"] = account
             entry["updatedAt"] = now_shanghai_iso()
             self._accounts[uin] = entry
-            self._write_json_atomic(self.accounts_path, self._accounts)
+            await self._write_json_atomic_async(self.accounts_path, self._accounts)
             return self.sanitize_account(entry)
 
     async def save_account_run_result(
@@ -720,14 +923,15 @@ class CloudStorage:
                 "successDetails": list(summary.get("successDetails") or []),
             }
             self._accounts[uin] = entry
-            self._write_json_atomic(self.accounts_path, self._accounts)
+            await self._write_json_atomic_async(self.accounts_path, self._accounts)
+            return None
 
     async def delete_account(self, uin: str) -> bool:
         async with self._lock:
             if uin not in self._accounts:
                 return False
             del self._accounts[uin]
-            self._write_json_atomic(self.accounts_path, self._accounts)
+            await self._write_json_atomic_async(self.accounts_path, self._accounts)
             return True
 
     def get_history(self) -> list[dict[str, Any]]:
@@ -736,4 +940,4 @@ class CloudStorage:
     async def append_history(self, batch_record: dict[str, Any]) -> None:
         async with self._lock:
             self._history = [batch_record, *self._history][:60]
-            self._write_json_atomic(self.history_path, self._history)
+            await self._write_json_atomic_async(self.history_path, self._history)

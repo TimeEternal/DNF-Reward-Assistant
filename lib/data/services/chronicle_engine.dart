@@ -12,20 +12,29 @@ import 'protocol_utils.dart';
 const String kChronicleTghAppId = '1000045';
 const String kChronicleHmacSecret = 'nKJH89hh@8yoHJ98y&IOhIUt9hbOh98ht';
 const String kChronicleAppIdTask = '1000042';
-const String kChronicleGameId = '1006';
-const String kChronicleSubGameId = '10014';
-const String kChronicleAppId = '1105742785';
-const String kChronicleVersionCode = '2104150001';
-const String kChronicleVersionName = '4.15.0';
+const String kChronicleGameId = kDnfHelperGameId;
+const String kChronicleSubGameId = kDnfHelperSubGameId;
+const String kChronicleAppId = kDnfHelperAppIdConst;
+const String kChronicleVersionCode = kDnfHelperClientVersionCode;
+const String kChronicleVersionName = kDnfHelperClientVersionName;
 
 const String _yoyoBase = 'https://dzhu.qq.com/yoyo';
 const String _peakBase = 'https://dzhu.qq.com/peak';
-const String _nativeApiBase = 'https://api.dnfhelper.qq.com';
 
 const String kChronicleWebViewUa =
-    'Mozilla/5.0 (Linux; Android 13; 23113RKC6C Build/TKQ1.220829.002; wv) '
-    'AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/134.0.0.0 Mobile Safari/537.36 '
+    '$kAndroidWebViewUserAgent '
     'GH_QQConnect GameHelper_$kChronicleSubGameId/$kChronicleVersionCode';
+
+final RegExp _contentBrowseTaskRe =
+    RegExp(r'(?:浏览|阅读).*(?:内容|文章|资讯)');
+final RegExp _rankTaskRe = RegExp(r'排行');
+final RegExp _circleTaskRe = RegExp(r'圈子');
+final RegExp _likeTaskRe = RegExp(r'点赞|点个赞');
+final RegExp _shareTaskRe = RegExp(r'分享|周报');
+final RegExp _weekReportTaskRe = RegExp(r'周报');
+final RegExp _feedBrowseTaskRe = RegExp(r'浏览|阅读|资讯|内容|动态');
+final RegExp _skipGameTaskRe = RegExp(r'签到|地下城|登录游戏|在线|通关');
+final RegExp _signTaskRe = RegExp(r'签到');
 
 String _rfc3986Encode(String input) {
   return Uri.encodeComponent(input)
@@ -52,9 +61,8 @@ String signChronicleRequest(
   return base64Encode(digest.bytes);
 }
 
-String buildClsqVerifyHeader(String token, String uin, String userId) {
-  return base64Encode(utf8.encode('$token;$uin;$userId'));
-}
+String buildClsqVerifyHeader(String token, String uin, String userId) =>
+    buildHelperClsqVerifyHeader(token, uin, userId);
 
 /// Extract a valid circle ID (`cleId` / `cirId`) from `/circle/getrecocirclelist` or `/circle/getgamecircle`.
 /// Official API returns `data` as a JSON array directly (with `cleId`), while older mocks may nest `data.list`.
@@ -154,18 +162,27 @@ class _ChronicleRequest {
     uin = normalizeHelperUin(helper.uin ?? account.uin);
     userId = helper.userId.trim();
     token = helper.token.trim();
-    // The native API requires a client identifier. Use the stable account ID
-    // to generate one without collecting device hardware identifiers.
-    nativeClientId = sha256
-        .convert(utf8.encode('dnf-helper-native:${account.id}:$userId'))
-        .toString()
-        .substring(0, 32);
     sPartition = account.areaId.trim();
     sRoleId = account.roleId.trim();
     uniqueRoleId =
         (helper.uniqueRoleId.isNotEmpty ? helper.uniqueRoleId : sRoleId).trim();
     appOpenid = (helper.openid ?? sessionOpenid ?? '').trim();
     accessToken = (helper.accessToken ?? sessionAccessToken ?? '').trim();
+    subGameId = helper.cGameId.isNotEmpty
+        ? helper.cGameId
+        : kChronicleSubGameId;
+
+    _nativeApi = HelperNativeApiClient(
+      fetcher: fetcher,
+      userId: userId,
+      token: token,
+      uin: uin,
+      accountId: account.id,
+      cGameId: kChronicleGameId,
+      subGameId: subGameId,
+      gameId: kChronicleGameId,
+    );
+    nativeClientId = _nativeApi.deviceId;
 
     final kcCookieParts = <String>['acctype=qc'];
     if (uin.isNotEmpty) kcCookieParts.add('uin=o0$uin');
@@ -189,19 +206,16 @@ class _ChronicleRequest {
         : '';
 
     baseHeaders = <String, String>{
-      'Clsq-Verify': buildClsqVerifyHeader(token, uin, userId),
+      'Clsq-Verify': _nativeApi.verifyHeader,
       'Referer': 'https://dzhu.qq.com/fe/dnf/calculation4.0/',
       'Origin': 'https://dzhu.qq.com',
       'User-Agent': kChronicleWebViewUa,
       if (kcCookieHeader.isNotEmpty) 'Cookie': kcCookieHeader,
     };
-
-    subGameId = helper.cGameId.isNotEmpty
-        ? helper.cGameId
-        : kChronicleSubGameId;
   }
 
   final FetcherFn fetcher;
+  late final HelperNativeApiClient _nativeApi;
   late final String uin,
       userId,
       token,
@@ -217,36 +231,8 @@ class _ChronicleRequest {
   Future<Map<String, dynamic>> nativePost(
     String subPath, [
     Map<String, String> extra = const {},
-  ]) async {
-    final payload = <String, String>{
-      'userId': userId,
-      'token': token,
-      'cGameId': kChronicleGameId,
-      'cCurrentGameId': subGameId,
-      'cDeviceId': nativeClientId,
-      'cChannelId': '2',
-      'gameId': kChronicleGameId,
-      'cLoginType': '1',
-      'cSystem': 'android',
-      'cClientVersionCode': kChronicleVersionCode,
-      'cClientVersionName': kChronicleVersionName,
-      'cRand': DateTime.now().millisecondsSinceEpoch.toString(),
-      'uin': uin,
-      ...extra,
-    };
-    final res = await fetcher(
-      '$_nativeApiBase$subPath',
-      method: 'POST',
-      headers: {
-        'Clsq-Verify': buildClsqVerifyHeader(token, uin, userId),
-        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-        'User-Agent': 'GameHelper/$kChronicleVersionName Android',
-      },
-      body: encodeFormParams(payload),
-      followRedirects: true,
-    );
-    return decodeJsonObjectOrError(res.textUtf8());
-  }
+  ]) =>
+      _nativeApi.post(subPath, extra);
 
   Future<void> resolveRole([SubLogCallback? onSubLog]) async {
     if (uniqueRoleId.isEmpty || uniqueRoleId == sRoleId) {
@@ -597,7 +583,7 @@ Future<StepExecutionResult> runChronicleAutomation({
 
   bool isContentBrowseTask(Map<String, dynamic> task) =>
       parseDynamicInt(task['mActionId']) == 43 ||
-      RegExp(r'(?:浏览|阅读).*(?:内容|文章|资讯)').hasMatch((task['name'] ?? '').toString());
+      _contentBrowseTaskRe.hasMatch((task['name'] ?? '').toString());
 
   Future<bool> executeNativeBehavior(Map<String, dynamic> task) async {
     final name = (task['name'] ?? '').toString();
@@ -612,7 +598,7 @@ Future<StepExecutionResult> runChronicleAutomation({
         onLog: onSubLog,
       );
       if (!browsed) return false;
-    } else if (RegExp(r'排行').hasMatch(name)) {
+    } else if (_rankTaskRe.hasMatch(name)) {
       final locRes = await yoyoPost('/share/getalllocations');
       final profRes = await yoyoPost(
         '/share/getlbsprofessionlist',
@@ -641,7 +627,7 @@ Future<StepExecutionResult> runChronicleAutomation({
         RunLogLevel.info,
         '编年行为[查看地区排行榜] => code=$code, ret=${rankRes['returnCode'] ?? rankRes['result'] ?? 'ok'}',
       );
-    } else if (actionId == '045' || RegExp(r'圈子').hasMatch(name)) {
+    } else if (actionId == '045' || _circleTaskRe.hasMatch(name)) {
       // 1. 模拟点击底部「发现」Tab (FindMainMomentFragment -> MomentFindRecyclerAdapter)
       final reco = await nativePost('/circle/getrecocirclelist', {
         'userId': userId,
@@ -692,7 +678,7 @@ Future<StepExecutionResult> runChronicleAutomation({
         RunLogLevel.info,
         '编年行为[发现/进入圈子详细页] => gameId=$subGameId, cleId=$cleId, detailRet=${detail['returnCode'] ?? detail['result'] ?? 'ok'}, feedRet=${feedRes['returnCode'] ?? feedRes['result'] ?? 'ok'}',
       );
-    } else if (RegExp(r'点赞|点个赞').hasMatch(name)) {
+    } else if (_likeTaskRe.hasMatch(name)) {
       final momentId = await fetchSampleMomentId();
       final likeRes = await nativePost('/moment/like', {
         'momentId': ?momentId,
@@ -703,9 +689,9 @@ Future<StepExecutionResult> runChronicleAutomation({
         RunLogLevel.info,
         '编年行为[动态点赞] => momentId=${momentId ?? 'default'}, ret=${likeRes['returnCode'] ?? likeRes['result'] ?? 'ok'}',
       );
-    } else if (RegExp(r'分享|周报').hasMatch(name)) {
+    } else if (_shareTaskRe.hasMatch(name)) {
       final shareRes = await nativePost('/user/sharecallback', {
-        'source': RegExp(r'周报').hasMatch(name) ? 'weekreport' : 'moment',
+        'source': _weekReportTaskRe.hasMatch(name) ? 'weekreport' : 'moment',
         'action': '1',
         'id': actionId.isNotEmpty ? actionId : '1',
       });
@@ -713,7 +699,7 @@ Future<StepExecutionResult> runChronicleAutomation({
         RunLogLevel.info,
         '编年行为[分享回调:$name] => ret=${shareRes['returnCode'] ?? shareRes['result'] ?? 'ok'}',
       );
-    } else if (RegExp(r'浏览|阅读|资讯|内容|动态').hasMatch(name)) {
+    } else if (_feedBrowseTaskRe.hasMatch(name)) {
       final momentId = await fetchSampleMomentId();
       if (momentId != null) {
         final detailRes =
@@ -806,7 +792,7 @@ Future<StepExecutionResult> runChronicleAutomation({
         return mStatus == 0 &&
             mActionId.isNotEmpty &&
             mActionId != '001' &&
-            !RegExp(r'签到|地下城|登录游戏|在线|通关').hasMatch(name);
+            !_skipGameTaskRe.hasMatch(name);
       }).toList();
 
       var contentReported = false;
@@ -866,7 +852,7 @@ Future<StepExecutionResult> runChronicleAutomation({
         final mActionId = (task['mActionId'] ?? '').toString();
         final mStatus = parseDynamicInt(task['mStatus']);
         final mExp = parseDynamicInt(task['mExp']) ?? 0;
-        final isSignTask = mActionId == '001' || RegExp(r'签到').hasMatch(name);
+        final isSignTask = mActionId == '001' || _signTaskRe.hasMatch(name);
 
         if (mActionId.isNotEmpty &&
             (mStatus == 2 || (isSignTask && mStatus == 0))) {

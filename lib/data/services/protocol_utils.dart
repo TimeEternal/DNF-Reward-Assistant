@@ -2,11 +2,48 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
+
 import '../../domain/models/account_models.dart';
 import 'cookie_jar_store.dart';
+import 'direct_http_client.dart';
 
 /// XXTEA key extracted from DNF Helper Android `GameHelperBuildConfig` (`netTeaKey`).
 const String kDnfHelperNetTeaKey = '502ccc35a0e27a28';
+final Uint8List kDnfHelperNetTeaKeyBytes =
+    Uint8List.fromList(utf8.encode(kDnfHelperNetTeaKey));
+
+/// Shared Tencent / DNF Helper gateway endpoints & client constants.
+const String kDefaultAmsEndpoint =
+    'https://comm.ams.game.qq.com/ams/ame/amesvr';
+const String kDefaultIdeEndpoint = 'https://comm.ams.game.qq.com/ide/';
+const String kDefaultIdeBindEndpoint = 'https://x6m5.ams.game.qq.com/ide/';
+const String kDefaultCeibaEndpoint =
+    'https://agw.xinyue.qq.com/amp2.WPESrv/WPEIndex';
+const String kDefaultHelperActEndpoint =
+    'https://dzhu.qq.com/zangyi/activity/act';
+const String kDnfHelperNativeApiBase = 'https://api.dnfhelper.qq.com';
+const String kDnfOfficialReferer = 'https://dnf.qq.com/';
+const String kDzhuReferer = 'https://dzhu.qq.com/';
+const String kXinyueReferer = 'https://act.xinyue.qq.com/';
+
+const String kDnfHelperGameId = '1006';
+const String kDnfHelperSubGameId = '10014';
+const String kDnfHelperAppIdConst = '1105742785';
+const String kDnfHelperClientVersionCode = '2104150001';
+const String kDnfHelperClientVersionName = '4.15.0';
+
+const String kDesktopChromeUserAgent =
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+    '(KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
+const String kAndroidWebViewUserAgent =
+    'Mozilla/5.0 (Linux; Android 13; 23113RKC6C Build/TKQ1.220829.002; wv) '
+    'AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/134.0.0.0 Mobile Safari/537.36';
+const String kDnfHelperNativeUserAgent =
+    'GameHelper/$kDnfHelperClientVersionName Android';
+
+final RegExp _helperUinDigitsRe = RegExp(r'^\d{5,15}$');
+final RegExp _helperQcPrefixRe = RegExp(r'^QC:', caseSensitive: false);
 
 /// Encodes [params] as `application/x-www-form-urlencoded`.
 ///
@@ -48,8 +85,83 @@ bool parseDynamicBool(dynamic value) {
 String normalizeHelperUin(String? rawUin) {
   final trimmed = (rawUin ?? '').trim();
   if (trimmed.isEmpty) return '';
-  if (RegExp(r'^\d{5,15}$').hasMatch(trimmed)) return trimmed;
-  return trimmed.replaceFirst(RegExp(r'^QC:', caseSensitive: false), '');
+  if (_helperUinDigitsRe.hasMatch(trimmed)) return trimmed;
+  return trimmed.replaceFirst(_helperQcPrefixRe, '');
+}
+
+/// Builds the `Clsq-Verify` Base64 header used by DNF Helper APIs.
+String buildHelperClsqVerifyHeader(String token, String uin, String userId) {
+  return base64Encode(utf8.encode('$token;$uin;$userId'));
+}
+
+/// Derives a deterministic 32-char device identifier from [accountId] and [userId]
+/// without reading local hardware identifiers.
+String deriveHelperNativeClientId(String accountId, String userId) {
+  return sha256
+      .convert(utf8.encode('dnf-helper-native:$accountId:$userId'))
+      .toString()
+      .substring(0, 32);
+}
+
+/// Deep transport helper for `https://api.dnfhelper.qq.com` requests shared across
+/// `AuthService`, `chronicle_engine`, and `helper_act_engine`.
+class HelperNativeApiClient {
+  HelperNativeApiClient({
+    required this.fetcher,
+    required this.userId,
+    required this.token,
+    required this.uin,
+    String accountId = 'default',
+    this.cGameId = kDnfHelperGameId,
+    this.subGameId = kDnfHelperSubGameId,
+    this.gameId = kDnfHelperGameId,
+  }) : deviceId = deriveHelperNativeClientId(accountId, userId),
+       verifyHeader = buildHelperClsqVerifyHeader(token, uin, userId);
+
+  final FetcherFn fetcher;
+  final String userId;
+  final String token;
+  final String uin;
+  final String cGameId;
+  final String subGameId;
+  final String gameId;
+  final String deviceId;
+  final String verifyHeader;
+
+  Future<Map<String, dynamic>> post(
+    String subPath, [
+    Map<String, String> extra = const {},
+    bool skipEmpty = false,
+  ]) async {
+    final payload = <String, String>{
+      'userId': userId,
+      'token': token,
+      'cGameId': cGameId,
+      'cCurrentGameId': subGameId,
+      'cDeviceId': deviceId,
+      'cChannelId': '2',
+      'gameId': gameId,
+      'cLoginType': '1',
+      'cSystem': 'android',
+      'cClientVersionCode': kDnfHelperClientVersionCode,
+      'cClientVersionName': kDnfHelperClientVersionName,
+      'cRand': DateTime.now().millisecondsSinceEpoch.toString(),
+      'uin': uin,
+      ...extra,
+    };
+    final res = await fetcher(
+      '$kDnfHelperNativeApiBase$subPath',
+      method: 'POST',
+      headers: {
+        'Clsq-Verify': verifyHeader,
+        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+        'User-Agent': kDnfHelperNativeUserAgent,
+      },
+      body: encodeFormParams(payload, skipEmpty: skipEmpty),
+      followRedirects: true,
+    );
+    return decodeJsonObjectOrError(res.textUtf8());
+  }
 }
 
 /// Extracts `scheme://host[:port]` origin from [urlStr], falling back to [fallback].
@@ -263,8 +375,7 @@ String decodeHelperEncryptedResponse(
   if (_looksLikePlaintextJson(bytes)) {
     return utf8.decode(bytes, allowMalformed: true);
   }
-  final keyBytes = Uint8List.fromList(utf8.encode(kDnfHelperNetTeaKey));
-  var plain = xxteaDecrypt(bytes, keyBytes);
+  var plain = xxteaDecrypt(bytes, kDnfHelperNetTeaKeyBytes);
   if (plain.isEmpty) {
     return utf8.decode(bytes, allowMalformed: true);
   }

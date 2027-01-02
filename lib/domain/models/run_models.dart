@@ -92,7 +92,7 @@ class StepExecutionResult {
 }
 
 class RunSummary {
-  const RunSummary({
+  RunSummary({
     required this.runId,
     required this.startedAt,
     required this.finishedAt,
@@ -119,6 +119,21 @@ class RunSummary {
   final bool authExpired;
   final List<String> rewards;
   final List<StepExecutionResult> results;
+
+  late final Map<String, List<StepExecutionResult>> resultsByActivityId = () {
+    if (results.isEmpty) return const <String, List<StepExecutionResult>>{};
+    final grouped = <String, List<StepExecutionResult>>{};
+    for (final r in results) {
+      (grouped[r.activityId] ??= <StepExecutionResult>[]).add(r);
+    }
+    return Map<String, List<StepExecutionResult>>.unmodifiable({
+      for (final entry in grouped.entries)
+        entry.key: List<StepExecutionResult>.unmodifiable(entry.value),
+    });
+  }();
+
+  List<StepExecutionResult> resultsForActivity(String activityId) =>
+      resultsByActivityId[activityId] ?? const <StepExecutionResult>[];
 
   Map<String, dynamic> toJson() => {
         'runId': runId,

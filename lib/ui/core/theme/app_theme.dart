@@ -196,8 +196,17 @@ class AppTheme {
     'sans-serif',
   ];
 
-  static ThemeData light() => _build(Brightness.light, AppColors.light);
-  static ThemeData dark() => _build(Brightness.dark, AppColors.dark);
+  static final ThemeData _lightTheme = _build(
+    Brightness.light,
+    AppColors.light,
+  );
+  static final ThemeData _darkTheme = _build(
+    Brightness.dark,
+    AppColors.dark,
+  );
+
+  static ThemeData light() => _lightTheme;
+  static ThemeData dark() => _darkTheme;
 
   static ThemeData _build(Brightness brightness, AppColors c) {
     final isDark = brightness == Brightness.dark;

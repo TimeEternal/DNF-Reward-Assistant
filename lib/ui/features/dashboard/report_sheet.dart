@@ -105,11 +105,27 @@ class ReportSheetContent extends StatefulWidget {
 
 class _ReportSheetContentState extends State<ReportSheetContent> {
   late String _logFilter;
+  late Listenable _mergedListenable;
 
   @override
   void initState() {
     super.initState();
     _logFilter = widget.initialFilter;
+    _mergedListenable = Listenable.merge([
+      widget.controller,
+      widget.controller.logsListenable,
+    ]);
+  }
+
+  @override
+  void didUpdateWidget(ReportSheetContent oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.controller, widget.controller)) {
+      _mergedListenable = Listenable.merge([
+        widget.controller,
+        widget.controller.logsListenable,
+      ]);
+    }
   }
 
   void _setFilter(String next) {
@@ -122,7 +138,7 @@ class _ReportSheetContentState extends State<ReportSheetContent> {
   Widget build(BuildContext context) {
     final c = context.colors;
     return ListenableBuilder(
-      listenable: widget.controller,
+      listenable: _mergedListenable,
       builder: (context, _) {
         final summary = widget.controller.latestSummary;
         final allLogs = widget.controller.logs;
@@ -363,11 +379,23 @@ class _ReportSheetContentState extends State<ReportSheetContent> {
                           itemBuilder: (_, idx) {
                             final item =
                                 filteredLogs[filteredLogs.length - 1 - idx];
-                            final dotColor = switch (item.level) {
-                              RunLogLevel.success => c.success,
-                              RunLogLevel.warn => c.warn,
-                              RunLogLevel.error => c.danger,
-                              RunLogLevel.info => c.accent,
+                            final (dotColor, levelIcon) = switch (item.level) {
+                              RunLogLevel.success => (
+                                  c.success,
+                                  Icons.check_circle_rounded,
+                                ),
+                              RunLogLevel.warn => (
+                                  c.warn,
+                                  Icons.warning_amber_rounded,
+                                ),
+                              RunLogLevel.error => (
+                                  c.danger,
+                                  Icons.error_rounded,
+                                ),
+                              RunLogLevel.info => (
+                                  c.accent,
+                                  Icons.info_outline_rounded,
+                                ),
                             };
                             final time = item.timestamp.length >= 19
                                 ? item.timestamp.substring(11, 19)
@@ -383,15 +411,12 @@ class _ReportSheetContentState extends State<ReportSheetContent> {
                                 children: [
                                   Row(
                                     children: [
-                                      Container(
-                                        width: 7,
-                                        height: 7,
-                                        decoration: BoxDecoration(
-                                          color: dotColor,
-                                          shape: BoxShape.circle,
-                                        ),
+                                      Icon(
+                                        levelIcon,
+                                        size: 15,
+                                        color: dotColor,
                                       ),
-                                      const SizedBox(width: 7),
+                                      const SizedBox(width: 6),
                                       Expanded(
                                         child: Text(
                                           item.stepName?.isNotEmpty == true
