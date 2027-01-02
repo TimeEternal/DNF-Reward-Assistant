@@ -25,7 +25,7 @@ dependencies:
   flutter:
     sdk: flutter
   material_ui: ^1.1.0
-  cupertino_icons: ^1.0.8
+  cupertino_icons: ^2.0.0
   flutter_inappwebview: ^6.2.0-beta.3
   crypto: ^3.0.6
   charset: ^2.0.1
